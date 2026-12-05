@@ -22,6 +22,10 @@ public final class MapControlApplication extends Application {
     @Override
     public void onCreate() {
         super.onCreate();
+        if (BuildConfig.DEBUG) {
+            // Simülatör modunda hiçbir araç yazması binder'a gitmez (VDConnector.set/setOnce).
+            com.desaysv.ivi.vdb.utils.VDConfigUtil.SIM_MODE = com.mapcontrol.util.SimMode.ENABLED;
+        }
         GlitchTip.start(this);
         com.mapcontrol.util.DiagJournal.init(this);
         if (com.mapcontrol.admin.ServiceMode.isActive(this)) {

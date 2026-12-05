@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Yalnız debug derlemesi: simülatörde gösterge (cluster) ekranının içeriği. start-simulator.sh bu etkinliği
+     scrcpy ile oluşturulan sanal ekranda başlatır (am start, display=<id> parametresiyle). Release APK'da
+     bu bileşenlerin hiçbiri yoktur. SimControlReceiver kontrol yayınlarını (SCENARIO/STATE/CAPTURE),
+     SimCaptureProvider ise content://com.mapcontrol.sim.capture/cluster.png üzerinden PNG'yi servis eder. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <activity
+            android:name="com.mapcontrol.sim.ClusterSimActivity"
+            android:exported="true"
+            android:label="Gösterge (sim)"
+            android:launchMode="singleTask"
+            android:taskAffinity="com.mapcontrol.sim.cluster"
+            android:excludeFromRecents="true"
+            android:screenOrientation="landscape"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize|density|uiMode"
+            android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen" />
+
+        <receiver
+            android:name="com.mapcontrol.sim.SimControlReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.mapcontrol.sim.SCENARIO" />
+                <action android:name="com.mapcontrol.sim.STATE" />
+                <action android:name="com.mapcontrol.sim.CAPTURE" />
+                <action android:name="com.mapcontrol.sim.NAV" />
+            </intent-filter>
+        </receiver>
+
+        <provider
+            android:name="com.mapcontrol.sim.SimCaptureProvider"
+            android:authorities="com.mapcontrol.sim.capture"
+            android:exported="true"
+            android:grantUriPermissions="true" />
+
+        <!-- Süreç başlangıcı kancası (SimRestore): yeniden kurulum ya da süreci kapanınca gösterge etkinliğini geri başlatır. -->
+        <provider
+            android:name="com.mapcontrol.sim.SimProcessHook"
+            android:authorities="com.mapcontrol.sim.process"
+            android:exported="false"
+            android:initOrder="900" />
+    </application>
+</manifest>

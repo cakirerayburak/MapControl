@@ -7,6 +7,8 @@ import android.os.SystemClock
 import com.desaysv.ivi.extra.project.carinfo.NewEnergyID
 import com.desaysv.ivi.extra.project.carinfo.proxy.CarInfoProxy
 import com.desaysv.ivi.vdb.event.id.carinfo.VDEventCarInfo
+import com.mapcontrol.BuildConfig
+import com.mapcontrol.util.SimMode
 import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
 import com.mapcontrol.R
@@ -71,6 +73,28 @@ internal class DriveModeTile(context: Context) :
     private var pending: DriveMode? = null
     private val clearPending = Runnable { pending = null; bind() }
 
+    /**
+     * Sim: gösterge senaryosu değişince ([LauncherDemo.onSimStateChanged]) kutucuğu yeniden bağlar. MetricsTile'ın
+     * deposu dinleyicisi demo modunda sessizdir ([MetricsTile] dinleyicisi LauncherDemo.enabled iken döner); senaryo
+     * değerleri [LauncherDemo.vehicle] içinden akar. Kayıt [onVisible]'da, bırakma [onHidden]'da.
+     */
+    private val simRebind = Runnable {
+        pending = null
+        main.removeCallbacks(clearPending)
+        bindMode(readSimMode())
+    }
+
+    /** Sim okuma: mod doğrudan LauncherDemo aracından ([LauncherDemo.vehicle]; sim senaryosu kılmaları uygulanmış). */
+    private fun readSimMode(): DriveMode? {
+        val s = LauncherDemo.vehicle()
+        return if (s.connected && s.hasDriveMode()) DriveModes.fromRead(s.driveMode) else null
+    }
+
+    override fun onVisible() {
+        super.onVisible()
+        if (BuildConfig.DEBUG && SimMode.ENABLED && LauncherDemo.enabled) LauncherDemo.addSimChangedListener(simRebind)
+    }
+
     init {
         WidgetWriter.attach(context)
         CarFeatures.init(context)
@@ -83,6 +107,15 @@ internal class DriveModeTile(context: Context) :
     override fun stripTap(part: Int) = cycle()
 
     private fun cycle() {
+        if (BuildConfig.DEBUG && SimMode.ENABLED && LauncherDemo.enabled) {
+            // Sim: araca yazma yok; mod LauncherDemo'da gösterge anlayan ham değerler (0 Eko, 1 Normal, 2 Spor)
+            // içinde döner. DRIVE senaryosunda gösterge bir sonraki tikte aynı değeri okur; VDBus yazması bu yolda hiç oluşmaz.
+            LauncherDemo.cycleSimDriveMode()
+            pending = null
+            main.removeCallbacks(clearPending)
+            bindMode(readSimMode())
+            return
+        }
         val current = pending ?: if (snapshot.connected && snapshot.hasDriveMode()) DriveModes.fromRead(snapshot.driveMode) else null
         val to = DriveModes.next(current, DriveModes.available(CarFeatures.config109)) ?: return
         if (LauncherDemo.enabled) return
@@ -99,6 +132,7 @@ internal class DriveModeTile(context: Context) :
     }
 
     override fun onHidden() {
+        if (BuildConfig.DEBUG && SimMode.ENABLED) LauncherDemo.removeSimChangedListener(simRebind)
         super.onHidden()
         main.removeCallbacks(clearPending)
         pending = null
@@ -106,6 +140,11 @@ internal class DriveModeTile(context: Context) :
 
     override fun bind() {
         val read = if (snapshot.connected && snapshot.hasDriveMode()) DriveModes.fromRead(snapshot.driveMode) else null
+        bindMode(read)
+    }
+
+    /** [read] okunan mod; bekleyen iyimser hedef varsa o gösterilir (sim yeniden bağlamasında da aynı yol). */
+    private fun bindMode(read: DriveMode?) {
         // Araç hedefe geçtiyse bekleme biter.
         if (pending != null && read == pending) { pending = null; main.removeCallbacks(clearPending) }
         val shown = pending ?: read

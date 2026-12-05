@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Gösterge simülatörü metinleri (İngilizce varsayılan). Ekranda her yerelde Türkçe (values-tr) çizilir:
+     ClusterSimActivity.attachBaseContext yereli sabit Türkçe yapar (OEM cluster gibi). -->
+<resources>
+    <!-- Trip başlığı: "TripA  Trip A Information" -->
+    <string name="cluster_trip_prefix">TripA</string>
+    <string name="cluster_trip_title">Trip A Information</string>
+
+    <!-- Sağ blok satır etiketleri -->
+    <string name="cluster_row_avs">A.V.S.</string>
+    <string name="cluster_row_avg_fuel">Avg Fuel</string>
+    <string name="cluster_row_trip">Trip</string>
+    <string name="cluster_row_date">Date</string>
+
+    <!-- Birimler -->
+    <string name="cluster_unit_kmh">km/h</string>
+    <string name="cluster_unit_l100">L/100km</string>
+    <string name="cluster_unit_km">km</string>
+    <string name="cluster_unit_h">h</string>
+    <string name="cluster_unit_min">min</string>
+
+    <!-- Sürüş modları -->
+    <string name="cluster_mode_eco">ECO</string>
+    <string name="cluster_mode_normal">NORMAL</string>
+    <string name="cluster_mode_sport">SPORT</string>
+</resources>

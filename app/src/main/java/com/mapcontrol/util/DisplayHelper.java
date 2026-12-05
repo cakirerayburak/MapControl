@@ -26,6 +26,7 @@ import android.widget.TextView;
 
 import androidx.core.content.ContextCompat;
 
+import com.mapcontrol.BuildConfig;
 import com.mapcontrol.R;
 
 import java.util.ArrayList;
@@ -408,6 +409,10 @@ public final class DisplayHelper {
      *                             sonrası boş gösterge); diğer yollar yansıtma açıkken splash basmaz.
      */
     public static void showBootSplashOnDisplay(Context context, int displayId, boolean evenIfProjectionOpen) {
+        if (BuildConfig.DEBUG && SimMode.ENABLED && displayId != Display.DEFAULT_DISPLAY) {
+            // Simülatörde gösterge boşta ekranı ClusterSimActivity'dir; welcome overlay onun üstünü örterdi.
+            return;
+        }
         // Pencere hep ana thread'de eklenip kaldırılır; başka thread'de eklenen görünümü ana thread kaldıramaz
         // (removeViewImmediate hata verir, yakalanır) ve splash göstergede sahipsiz kalır.
         if (!onMainThread()) {

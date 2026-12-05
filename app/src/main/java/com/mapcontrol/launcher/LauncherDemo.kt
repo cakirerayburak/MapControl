@@ -3,7 +3,9 @@ package com.mapcontrol.launcher
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.ApplicationInfo
+import com.mapcontrol.BuildConfig
 import com.mapcontrol.media.LauncherMediaController.MediaState
+import com.mapcontrol.util.SimMode
 import com.mapcontrol.vehicle.VehicleMetricsSnapshot
 
 /**
@@ -43,11 +45,19 @@ internal object LauncherDemo {
         moving = intent.getBooleanExtra(EXTRA_MOVING, false)
     }
 
-    /** Etkinlik her açıldığında çağrılır; istek demo içermiyorsa önceki durum korunur (tema değişimi). */
+    /**
+     * Etkinlik her açıldığında çağrılır; istek demo içermiyorsa önceki durum korunur (tema değişimi).
+     * Simülatörde ([SimMode], yalnız debug derleme) süreç yeniden kalkınca launcher HOME niyetiyle demo'suz geri
+     * gelebiliyordu; göstergeyle paylaşılan durumun kaynağı demo olduğu için sim açıkken demo her zaman açıktır.
+     */
     fun applyFrom(activity: Activity, intent: Intent?) {
-        if (intent?.hasExtra(EXTRA) != true) return
         val debuggable = activity.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
-        enabled = debuggable && intent.getBooleanExtra(EXTRA, false)
+        val sim = BuildConfig.DEBUG && SimMode.ENABLED
+        if (intent?.hasExtra(EXTRA) != true) {
+            if (sim) enabled = debuggable
+            return
+        }
+        enabled = debuggable && (sim || intent.getBooleanExtra(EXTRA, false))
         if (!enabled) main.removeCallbacks(cycle)
         if (!enabled) main.removeCallbacks(roofSim)
         if (!enabled) NavigationSource.setDemo(false)
@@ -412,24 +422,111 @@ internal object LauncherDemo {
         }
     }
 
-    private fun open(key: String) = if (key in openParts) 1 else 0
+    // --- Gösterge simülatörü (yalnız debug + demo): göstergeden launcher'a TERS yön ---
 
-    /** Park halinde, kapılar kapalı, Normal mod, tavan kapalı bir Tiggo 7. */
-    fun vehicle(): VehicleMetricsSnapshot = VehicleMetricsSnapshot(
-        true,   // connected
-        0, 0,   // hız
-        18_420, // km
-        if (alerts) 80 else 620,  // yakıt, onda bir (%62,0) — araçtaki gibi; uyarı önizlemesinde %8
-        if (alerts) 60 else 540,  // menzil km
-        0, 2, 0,
-        open("lf"), open("rf"), open("lr"), open("rr"), open("trunk"), // kapılar ve bagaj (varsayılan kapalı)
-        if ("sunroof" in openParts) 3 else 2, if ("sunroof" in openParts) 5 else 1, 1,       // tavan (varsayılan kapalı)
-        0, 0, 0,
-        driveMode,     // sürüş modu (varsayılan Normal)
-    )
+    /**
+     * Gösterge simülatöründen ([com.mapcontrol.sim.ClusterSimActivity], yalnız debug kaynak kümesi) launcher'a ters
+     * yönde akan senaryo durumu. Her alan geçersizlikte null döner: o değer için launcher'ın kendi demo değeri
+     * kullanılır. Senaryo DRIVE benzeri (veri göstergeye akarken) alanlar null bırakılır. [simSource] null iken
+     * davranış bugünküyle birebir aynıdır; normal ve release akışlarında hiçbir zaman atanmaz (atanan tek yer
+     * simülatörün debug kodudur).
+     */
+    internal interface SimSource {
+        /** Geçerli gösterge senaryosunun adı ("parked", "drive"…); DRIVE iken alanlar null verilir. Tanı/rapor içindir. */
+        val scenarioName: String?
+        /** Yakıt, yüzde onda biri (%62,0 → 620; [vehicle] arayüzünün birimiyle aynı). */
+        val fuelTenths: Int?
+        /** Menzil, km'nin onda biri (521 km → 5210; [vehicle] km'ye çevirip verir). */
+        val rangeTenths: Int?
+        /** Odometre, km. */
+        val odometerKm: Int?
+        /** Açık gövde parçaları (lf, rf, lr, rr, trunk); senaryo kapı/bagaj dayatınca dolu (DOOR_OPEN → "lf"). */
+        val openParts: Set<String>?
+        /** Araç duruyor (PARKED/ASSIST/DOOR_OPEN): [trip] duran yolculuk gösterir (hız 0). */
+        val still: Boolean?
+        /** Sürüş modu, ham değer (0 Eko, 1 Normal, 2 Spor); senaryo modu sabitlediğinde dolu (PARKED → 0). */
+        val driveMode: Int?
+        /** Yolculuk mesafesi, km'nin onda biri (90,6 km → 906; gösterge motoru her senaryoda kaynaktır). */
+        val tripKmTenths: Int?
+        /** Yolculuk süresi, toplam dakika (1 sa 11 dk → 71). */
+        val tripMinutes: Int?
+        /** Sıfırlamadan beri ortalama hız, km/sa. */
+        val avgSpeedKmh: Int?
+        /** Ortalama tüketim, L/100 km'nin onda biri (6,7 → 67). */
+        val avgL100Tenths: Int?
+        /** Dış sıcaklık, °C'nin onda biri (20 °C → 200, 16,5 °C → 165). */
+        val outsideCTenths: Int?
+    }
+
+    /** Simülatör senaryosu; demo açıkken ClusterSimActivity (debug) atar. Null iken hiçbir getter'da etkisi yoktur. */
+    @Volatile
+    internal var simSource: SimSource? = null
+
+    /** Senaryo değişiminde yeniden bağlanacak arayüz parçaları ([onBodyChanged]'e ek; yalnız sim yolu doldurur). */
+    private val simChangedListeners = java.util.concurrent.CopyOnWriteArrayList<Runnable>()
+
+    /** Yalnız sim yolu (DriveModeTile kutucuğu) kullanır; release'te çağıran dal derlenmez. */
+    internal fun addSimChangedListener(r: Runnable) {
+        simChangedListeners.add(r)
+    }
+
+    internal fun removeSimChangedListener(r: Runnable) {
+        simChangedListeners.remove(r)
+    }
+
+    /**
+     * Gösterge senaryosu değişti: arayüzü ana iş parçacığında yeniden bağlar — hero kartı [onBodyChanged] ile yeniden
+     * okur, sim dinleyicileri ([addSimChangedListener]) yeniden çizer. Demo kapalıysa hiçbir şey yapmaz.
+     */
+    internal fun onSimStateChanged() {
+        if (!enabled) return
+        main.post {
+            onBodyChanged?.run()
+            for (l in simChangedListeners) l.run()
+        }
+    }
+
+    /**
+     * Sim: sürüş modunu gösterge anlayan ham değerler içinde çevirir (0 Eko → 1 Normal → 2 Spor → 0 …). Araç yoktur,
+     * hiçbir yere yazma gitmez (VDBus yok); gösterge DRIVE senaryosunda bir sonraki tikte aynı değeri okur.
+     * Yeni ham değeri döner.
+     */
+    internal fun cycleSimDriveMode(): Int {
+        driveMode = when (driveMode) {
+            1 -> 2
+            2 -> 0
+            else -> 1
+        }
+        return driveMode
+    }
+
+    /** Etkin açık gövde parçaları: sim senaryosu dayatıyorsa ondan, değilse demo anahtarından. */
+    private fun bodyParts(): Set<String> = simSource?.openParts ?: openParts
+
+    private fun open(key: String) = if (key in bodyParts()) 1 else 0
+
+    /** Park halinde, kapılar kapalı, Normal mod, tavan kapalı bir Tiggo 7. Sim senaryosu alanları tek tek geçersiz kılabilir. */
+    fun vehicle(): VehicleMetricsSnapshot {
+        val sim = simSource
+        val fuel = sim?.fuelTenths ?: if (alerts) 80 else 620                       // yakıt, onda bir (%62,0); uyarı önizlemesinde %8
+        val range = (sim?.rangeTenths ?: (if (alerts) 60 else 540) * 10) / 10       // menzil km
+        val parts = bodyParts()
+        return VehicleMetricsSnapshot(
+            true,   // connected
+            0, 0,   // hız
+            sim?.odometerKm ?: 18_420, // km
+            fuel,
+            range,
+            0, 2, 0,
+            open("lf"), open("rf"), open("lr"), open("rr"), open("trunk"), // kapılar ve bagaj (varsayılan kapalı)
+            if ("sunroof" in parts) 3 else 2, if ("sunroof" in parts) 5 else 1, 1,       // tavan (varsayılan kapalı)
+            0, 0, 0,
+            sim?.driveMode ?: driveMode,     // sürüş modu (varsayılan Normal)
+        )
+    }
 
     /** Demo kilit: kapılardan biri açıksa kilit açık (araçta kapı açıkken kilitli görünmez), değilse kilitli. */
-    val LOCKED: Boolean get() = listOf("lf", "rf", "lr", "rr").none { it in openParts }
+    val LOCKED: Boolean get() = listOf("lf", "rf", "lr", "rr").none { it in bodyParts() }
     /** Lastik uyarı bayrağı (ReadOnly 95): yalnızca uyarı önizlemesinde açık. */
     val TIRE_WARNING: Boolean get() = alerts
 
@@ -478,8 +575,8 @@ internal object LauncherDemo {
     /** Konfor kutucukları: bagaj kapalı, klima tuşları, ısıtmalar kapalı, arka hoparlör demo anahtarına göre. */
     fun comfort(): ComfortReading = ComfortReading(
         connected = true,
-        // Bagaj, sahne aracıyla aynı demo anahtarından (`launcher_demo_open "trunk"`): tek kaynak.
-        trunk = if ("trunk" in openParts) TrunkReading(position = TrunkMath.FULL_OPEN, latchOpen = 1, motion = TrunkMath.MOTION_STOPPED)
+        // Bagaj, sahne aracıyla aynı demo anahtarından (`launcher_demo_open "trunk"`): tek kaynak (sim senaryosu da buradan).
+        trunk = if ("trunk" in bodyParts()) TrunkReading(position = TrunkMath.FULL_OPEN, latchOpen = 1, motion = TrunkMath.MOTION_STOPPED)
         else TrunkReading(position = 0, latchOpen = 0, motion = TrunkMath.MOTION_STOPPED),
         sound = SoundFieldReading(balance = SoundFieldMath.CENTER, fade = if (rearOff) SoundFieldMath.FRONT_EXTREME else SoundFieldMath.CENTER),
     )
@@ -489,6 +586,7 @@ internal object LauncherDemo {
      * ani yükseliş (eşik üstü 30+ sınırı) ve tekrar duruş. `launcher_demo_moving false` hep duruyor gösterir.
      */
     private fun tripLive(): Triple<Boolean, Int, Double?> {
+        if (simSource?.still == true) return Triple(false, 0, null)  // gösterge senaryosu duruyor (PARKED/ASSIST/DOOR_OPEN)
         if (moving == false) return Triple(false, 0, null)
         val t = (System.currentTimeMillis() / 1000 % 60).toInt()
         return when {
@@ -521,12 +619,25 @@ internal object LauncherDemo {
         return alerted.copy(moving = isMoving, speedKmh = speed, instantL100 = instant, lights = lights)
     }
 
-    private fun tripBase(): TripData = TripData(
-        connected = true, moving = true, instantL100 = 6.8, driveAvgL100 = 7.4, tripKm = 53.8,
-        avgL100 = 7.9, avgSpeedKmh = 45, batteryV = 14.1, coolantCode = CoolantStatus.NORMAL, lowFuel = false,
-        serviceKm = 3978, serviceDays = 155, pm25In = 1, pm25Out = 4, outsideC = 17.0,
-        totalKm = 18_420, totalFuelL = 1_284.6, drivingRunMin = 47, drivingResetMin = 3_552,
-    )
+    /**
+     * Demo taban yolculuk. Sim kaynağı ([simSource]) alanı veriyorsa gösterge değeri geçer (her senaryoda
+     * gösterge motoru kaynaktır; DRIVE'da yolculuk orada birikir); null alan bugünkü demo değerinde kalır.
+     */
+    private fun tripBase(): TripData {
+        val sim = simSource
+        return TripData(
+            connected = true, moving = true, instantL100 = 6.8, driveAvgL100 = 7.4,
+            tripKm = sim?.tripKmTenths?.let { it / 10.0 } ?: 53.8,
+            avgL100 = sim?.avgL100Tenths?.let { it / 10.0 } ?: 7.9,
+            avgSpeedKmh = sim?.avgSpeedKmh ?: 45,
+            batteryV = 14.1, coolantCode = CoolantStatus.NORMAL, lowFuel = false,
+            serviceKm = 3978, serviceDays = 155,
+            outsideC = sim?.outsideCTenths?.let { it / 10.0 } ?: 17.0,
+            totalKm = sim?.odometerKm ?: 18_420, totalFuelL = 1_284.6,
+            drivingRunMin = sim?.tripMinutes ?: 47, drivingResetMin = 3_552,
+            pm25In = 1, pm25Out = 4,
+        )
+    }
 
     /** Demo kapak: ekran görüntülerinde boş yer tutucu yerine gerçekçi bir albüm resmi (bir kez çizilir). */
     private val artwork: android.graphics.Bitmap by lazy {

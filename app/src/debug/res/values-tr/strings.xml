@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Gösterge simülatörü metinleri — OEM Türkçe (referans fotoğraflardaki yazılar). -->
+<resources>
+    <string name="cluster_trip_prefix">TripA</string>
+    <string name="cluster_trip_title">Yolculuk A Bilgileri</string>
+
+    <string name="cluster_row_avs">A.V.S.</string>
+    <string name="cluster_row_avg_fuel">OrtYak.Tük</string>
+    <string name="cluster_row_trip">Yolculuk</string>
+    <string name="cluster_row_date">Tarih</string>
+
+    <string name="cluster_unit_kmh">km/h</string>
+    <string name="cluster_unit_l100">L/100km</string>
+    <string name="cluster_unit_km">km</string>
+    <string name="cluster_unit_h">h</string>
+    <string name="cluster_unit_min">min</string>
+
+    <string name="cluster_mode_eco">ECO</string>
+    <string name="cluster_mode_normal">NORMAL</string>
+    <string name="cluster_mode_sport">SPORT</string>
+</resources>

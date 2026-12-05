@@ -22,6 +22,9 @@ captures/
 .externalNativeBuild/
 .cxx/
 
+# AI coding tool state (local, not shared)
+.zcode/
+
 # Keystore — never commit (signing keys)
 *.keystore
 *.jks
@@ -36,3 +39,6 @@ __pycache__/
 
 # Silent installer dex asset (uygulama içinde gerekli)
 !app/src/main/assets/*.dex
+
+# Kullanıcının araç varlık paketi (264 MB; PNG/SVG/WebM/GLB — uygulama için kırpılmış kopyaları app/src/debug/res altında)
+/Tiggo7_Dashboard_Assets/

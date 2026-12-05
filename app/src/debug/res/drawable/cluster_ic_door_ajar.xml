@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="36dp" android:height="55dp"
+    android:viewportWidth="36" android:viewportHeight="55">
+  <path android:pathData="M19.00,3.00 H19.00 A5.00,5.00 0 0 1 24.00,8.00 V47.00 A5.00,5.00 0 0 1 19.00,52.00 H19.00 A5.00,5.00 0 0 1 14.00,47.00 V8.00 A5.00,5.00 0 0 1 19.00,3.00 Z M17.00,10.00 H21.00 A1.50,1.50 0 0 1 22.50,11.50 V14.50 A1.50,1.50 0 0 1 21.00,16.00 H17.00 A1.50,1.50 0 0 1 15.50,14.50 V11.50 A1.50,1.50 0 0 1 17.00,10.00 Z M17.00,24.00 H21.00 A1.50,1.50 0 0 1 22.50,25.50 V31.50 A1.50,1.50 0 0 1 21.00,33.00 H17.00 A1.50,1.50 0 0 1 15.50,31.50 V25.50 A1.50,1.50 0 0 1 17.00,24.00 Z M17.00,39.00 H21.00 A1.50,1.50 0 0 1 22.50,40.50 V42.50 A1.50,1.50 0 0 1 21.00,44.00 H17.00 A1.50,1.50 0 0 1 15.50,42.50 V40.50 A1.50,1.50 0 0 1 17.00,39.00 Z" android:fillColor="#FFFFFFFF" android:fillType="evenOdd"/>
+  <path android:pathData="M10.60,20.00 H12.40 A1.60,1.60 0 0 1 14.00,21.60 V21.90 A1.60,1.60 0 0 1 12.40,23.50 H10.60 A1.60,1.60 0 0 1 9.00,21.90 V21.60 A1.60,1.60 0 0 1 10.60,20.00 Z" android:fillColor="#FFFFFFFF"/>
+  <path android:pathData="M25.60,20.00 H27.40 A1.60,1.60 0 0 1 29.00,21.60 V21.90 A1.60,1.60 0 0 1 27.40,23.50 H25.60 A1.60,1.60 0 0 1 24.00,21.90 V21.60 A1.60,1.60 0 0 1 25.60,20.00 Z" android:fillColor="#FFFFFFFF"/>
+  <path android:pathData="M13.5,26 L2.5,30.5 L2.5,43 L13.5,41.5 Z" android:fillColor="#FFF0323F"/>
+</vector>

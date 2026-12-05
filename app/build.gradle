@@ -88,6 +88,8 @@ android {
 
         debug {
             debuggable true
+            // Emülatör (x86_64 Automotive) için debug derlemesi iki ABI'yi de taşır; release yalnız arm64-v8a kalır.
+            ndk { abiFilters 'arm64-v8a', 'x86_64' }
         }
     }
 

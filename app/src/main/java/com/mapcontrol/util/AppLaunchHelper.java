@@ -11,6 +11,8 @@ import android.os.Build;
 import android.util.Log;
 import android.view.Display;
 
+import com.mapcontrol.BuildConfig;
+
 public final class AppLaunchHelper {
     private static final String TAG = "AppLaunchHelper";
 
@@ -27,8 +29,17 @@ public final class AppLaunchHelper {
 
     /**
      * Cluster / secondary display id (same search strategy as ClusterDisplayManager).
+     *
+     * Simülatör modunda (yalnız debug derleme) arama yapılmaz: yalnızca açıkça belirtilen ekran döner
+     * ({@link SimMode#PROP_CLUSTER_DISPLAY}); belirtilmemişse ya da o ekran yoksa hiçbir ekran ({@link SimMode#NO_DISPLAY}),
+     * yani başka bir ekrana yönlendirme olmaz. Release'te bu dal derlenmez.
      */
     public static int getClusterDisplayId(Context context) {
+        if (BuildConfig.DEBUG && SimMode.ENABLED) {
+            int id = simulatedClusterDisplayId(SimMode.clusterDisplayId(), displayIds(context));
+            Log.d(TAG, "sim: gösterge ekranı=" + id + " (-1: yok, yönlendirme yapılmaz)");
+            return id;
+        }
         try {
             DisplayManager dm = (DisplayManager) context.getSystemService(Context.DISPLAY_SERVICE);
             if (dm == null) {
@@ -46,6 +57,35 @@ public final class AppLaunchHelper {
         } catch (Exception ignored) {
         }
         return 2;
+    }
+
+    /** Simülasyon: belirtilen ekran varsa onu, yoksa hiçbirini döndürmez (başka ekrana düşme yok). */
+    static int simulatedClusterDisplayId(int configured, int[] existingDisplayIds) {
+        if (configured != SimMode.NO_DISPLAY) {
+            for (int id : existingDisplayIds) {
+                if (id == configured) {
+                    return configured;
+                }
+            }
+        }
+        return SimMode.NO_DISPLAY;
+    }
+
+    private static int[] displayIds(Context context) {
+        try {
+            DisplayManager dm = (DisplayManager) context.getSystemService(Context.DISPLAY_SERVICE);
+            if (dm == null) {
+                return new int[0];
+            }
+            Display[] displays = dm.getDisplays();
+            int[] ids = new int[displays.length];
+            for (int i = 0; i < displays.length; i++) {
+                ids[i] = displays[i].getDisplayId();
+            }
+            return ids;
+        } catch (Exception ignored) {
+            return new int[0];
+        }
     }
 
     /**
@@ -73,6 +113,11 @@ public final class AppLaunchHelper {
      * Google Maps on a non-default display tries {@code EmbeddedClusterActivity} first, then the normal launcher.
      */
     public static void launchAppOnDisplay(Context context, String packageName, int displayId, int additionalFlags) {
+        if (displayId < 0) {
+            // Geçerli gösterge ekranı yok (simülasyon): -1 "belirtilmemiş" sayılıp uygulama ana ekranda açılırdı; hiç başlatmayız.
+            Log.w(TAG, "launchAppOnDisplay: geçerli ekran yok, başlatılmadı: " + packageName);
+            return;
+        }
         Intent intent = buildLaunchIntent(context, packageName, displayId);
         if (intent == null) {
             return;

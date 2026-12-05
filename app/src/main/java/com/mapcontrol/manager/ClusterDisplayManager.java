@@ -19,9 +19,11 @@ import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
+import com.mapcontrol.BuildConfig;
 import com.mapcontrol.util.AppLaunchHelper;
 import com.mapcontrol.util.DisplayHelper;
 import com.mapcontrol.util.LauncherModeManager;
+import com.mapcontrol.util.SimMode;
 import com.mapcontrol.launcher.HomeKey;
 
 public class ClusterDisplayManager {
@@ -47,6 +49,64 @@ public class ClusterDisplayManager {
         this.context = context;
         this.callback = callback;
         this.handler = new Handler(Looper.getMainLooper());
+    }
+
+    /** Simülasyondaki tek harita uygulaması: seçilen hedef başlatılamıyorsa (boş ya da niyeti yok) buraya düşülür. */
+    static final String SIM_FALLBACK_PACKAGE = "com.android.car.mapsplaceholder";
+
+    /**
+     * Sim hedef çözümü (saf, birim test edilir; yalnız {@code BuildConfig.DEBUG && SimMode.ENABLED} çağıranı olur):
+     * seçilen paket boşsa ya da başlatma niyeti yoksa simülasyondaki tek haritaya ({@link #SIM_FALLBACK_PACKAGE})
+     * düşer; geçerli seçim aynen döner. Production yolu bu yardımcıyı hiç çağırmaz.
+     */
+    static String simTargetOrFallback(String targetPackage, boolean hasLaunchIntent) {
+        String t = targetPackage != null ? targetPackage.trim() : "";
+        return (t.isEmpty() || !hasLaunchIntent) ? SIM_FALLBACK_PACKAGE : t;
+    }
+
+    /**
+     * Hedef paket: sim'de boş ya da başlatılamayan seçim simülasyondaki tek haritaya düşer
+     * ({@link #simTargetOrFallback}); production seçimi aynen döner (emülatörde Google Maps/Yandex kuruludur değil,
+     * tek yer tutucu harita vardır).
+     */
+    private String simTarget() {
+        String target = callback.getTargetPackage();
+        if (BuildConfig.DEBUG && SimMode.ENABLED) {
+            String selected = target != null ? target.trim() : "";
+            boolean hasIntent = !selected.isEmpty() && simLaunchIntentForPackage(selected) != null;
+            String resolved = simTargetOrFallback(selected, hasIntent);
+            if (!resolved.equals(selected)) {
+                callback.log("Sim: hedef '" + selected + "' başlatılamıyor → " + resolved);
+            }
+            return resolved;
+        }
+        return target;
+    }
+
+    /**
+     * Sim'de cluster'a başlatma niyeti (yalnızca {@code BuildConfig.DEBUG && SimMode.ENABLED} çağıranı olur):
+     * launch kategorisi olmayan yer tutucu haritayı da çözümler — simülasyondaki com.android.car.mapsplaceholder'ın
+     * tek etkinliği MAIN/DEFAULT (APP_MAPS) kategorilidir, LAUNCHER değildir; {@code getLaunchIntentForPackage}
+     * onu bulamıyordu. Production yolu bugünkü gibi {@code getLaunchIntentForPackage} kullanır (davranış değişmez).
+     */
+    private Intent simLaunchIntentForPackage(String pkg) {
+        String p = pkg != null ? pkg.trim() : "";
+        if (p.isEmpty()) {
+            return null;
+        }
+        try {
+            PackageManager pm = context.getPackageManager();
+            android.content.pm.ResolveInfo info = pm.resolveActivity(
+                    new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_DEFAULT).setPackage(p),
+                    PackageManager.MATCH_DEFAULT_ONLY);
+            if (info == null || info.activityInfo == null || info.activityInfo.name == null) {
+                return null;
+            }
+            return new Intent(Intent.ACTION_MAIN).setComponent(new android.content.ComponentName(p, info.activityInfo.name));
+        } catch (Exception e) {
+            callback.log("Sim launch intent çözümlenemedi: " + e.getMessage());
+            return null;
+        }
     }
 
     public void openClusterDisplay() {
@@ -81,7 +141,7 @@ public class ClusterDisplayManager {
             return;
         }
         try {
-            if (!shouldEvictFromCluster(appOnDisplay2, callback.getTargetPackage())) {
+            if (!shouldEvictFromCluster(appOnDisplay2, simTarget())) {
                 if (appOnDisplay2 != null && !appOnDisplay2.isEmpty()) {
                     callback.log("Display 2'deki uygulama yerinde bırakıldı: " + appOnDisplay2);
                 }
@@ -137,30 +197,45 @@ public class ClusterDisplayManager {
                 callback.onNavigationStateChanged(true);
                 callback.log("Navigasyon paneli açıldı");
 
-                String targetPackage = callback.getTargetPackage();
+                String targetPackage = simTarget();
                 if (targetPackage != null && !targetPackage.trim().isEmpty()) {
                     handler.postDelayed(() -> {
                         if (session != openSessionId.get()) {
                             return;
                         }
                         callback.log("Seçilen uygulama cluster'da başlatılıyor: " + targetPackage);
-                        try {
-                            String tp = targetPackage != null ? targetPackage.trim() : "";
-                            if (tp.isEmpty()) {
-                                callback.log("Uygulama seçilmedi");
-                            } else {
-                                Intent li = context.getPackageManager().getLaunchIntentForPackage(tp);
-                                if (li == null) {
-                                    callback.log("Launch intent bulunamadı: " + targetPackage);
+                            try {
+                                String tp = targetPackage != null ? targetPackage.trim() : "";
+                                if (tp.isEmpty()) {
+                                    callback.log("Uygulama seçilmedi");
                                 } else {
-                                    int clusterId = AppLaunchHelper.getClusterDisplayId(context);
-                                    AppLaunchHelper.launchAppOnDisplay(context, tp, clusterId, Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
-                                    callback.log("Intent cluster'da başlatıldı (displayId=" + clusterId + ")");
+                                    Intent li = context.getPackageManager().getLaunchIntentForPackage(tp);
+                                    // Sim: launch kategorisi olmayan yer tutucu harita (yalnız sim dalı; production aynı kalır).
+                                    boolean simResolved = false;
+                                    if (li == null && BuildConfig.DEBUG && SimMode.ENABLED) {
+                                        li = simLaunchIntentForPackage(tp);
+                                        simResolved = li != null;
+                                    }
+                                    if (li == null) {
+                                        callback.log("Launch intent bulunamadı: " + targetPackage);
+                                    } else if (simResolved) {
+                                        // AppLaunchHelper.launchAppOnDisplay da getLaunchIntentForPackage ile kurduğu için
+                                        // bu paketi sessizce atlar; sim niyetini burada kendi başlatırız (aynı FLAG'ler).
+                                        int clusterId = AppLaunchHelper.getClusterDisplayId(context);
+                                        li.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+                                        android.app.ActivityOptions opts = android.app.ActivityOptions.makeBasic();
+                                        opts.setLaunchDisplayId(clusterId);
+                                        context.startActivity(li, opts.toBundle());
+                                        callback.log("Sim niyeti cluster'da başlatıldı (displayId=" + clusterId + ")");
+                                    } else {
+                                        int clusterId = AppLaunchHelper.getClusterDisplayId(context);
+                                        AppLaunchHelper.launchAppOnDisplay(context, tp, clusterId, Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+                                        callback.log("Intent cluster'da başlatıldı (displayId=" + clusterId + ")");
+                                    }
                                 }
+                            } catch (Exception e) {
+                                callback.log("launchSelectedAppOnCluster hata: " + e.getMessage());
                             }
-                        } catch (Exception e) {
-                            callback.log("launchSelectedAppOnCluster hata: " + e.getMessage());
-                        }
                         handler.postDelayed(() -> {
                             DisplayHelper.hidePreparingMessage();
                             // Açılış arasında başka bir yol splash'i geri koyduysa uygulamanın üstünde kalmasın.
@@ -179,6 +254,7 @@ public class ClusterDisplayManager {
     /**
      * Cluster'da (display 2) ön planda üçüncü taraf uygulama yoksa boot splash basar.
      * "Ana Ekrana Al" sonrası boş cluster için {@link DisplayHelper#showBootSplashOnDisplay} ile aynı yol.
+     * Sim'de gösterge boşta ekranı ClusterSimActivity'dir; splash zaten basılmaz (DisplayHelper'daki sim koruması).
      */
     public void showBootSplashOnClusterIfNoForegroundApp() {
         // dumpsys okuması ağır; io thread'de oku, UI işini ana thread'e geri gönder.
@@ -218,8 +294,13 @@ public class ClusterDisplayManager {
             DisplayHelper.showBootSplashOnDisplay(context, AppLaunchHelper.getClusterDisplayId(context));
             callback.log("Navigasyon paneli kapatıldı");
 
-            String targetPackage = callback.getTargetPackage();
-            if (targetPackage != null && AppLaunchHelper.GOOGLE_MAPS_PACKAGE.equals(targetPackage.trim())) {
+            String targetPackage = simTarget();
+            if (BuildConfig.DEBUG && SimMode.ENABLED && SIM_FALLBACK_PACKAGE.equals(targetPackage == null ? "" : targetPackage.trim())) {
+                // Sim yer tutucu haritası taşınmaz ve arka plana gönderilmez: moveAppToBackground'un goHome'u
+                // o an odaktaki (gösterge) ekrana HOME başlatıyordu — launcher gösterge ekranına düşüyordu.
+                // Yer tutucu, NAV kapatılınca alıcının yeniden öne aldığı ClusterSimActivity'nin altında kalır.
+                callback.log("Sim yer tutucu: ana ekrana taşıma ve arka plan adımları atlandı");
+            } else if (targetPackage != null && AppLaunchHelper.GOOGLE_MAPS_PACKAGE.equals(targetPackage.trim())) {
                 // Google Maps araçta özel yansıtma paketiyle gösterilir; ana ekrana taşıma gerekmez.
                 callback.log("Google Maps hedefi: yalnızca VDBus kapatıldı, ana ekrana taşıma atlandı");
             } else if (targetPackage != null && !targetPackage.trim().isEmpty()) {
@@ -254,11 +335,20 @@ public class ClusterDisplayManager {
      * {@code EmbeddedClusterActivity}'yi yeniden öne alır. Taşımak ana ekranda Haritalar'ı açıp HOME ile kullanıcıyı ana ekrandan atıyordu.
      */
     static boolean shouldEvictFromCluster(String appOnDisplay2, String targetPackage) {
+        return shouldEvictFromCluster(appOnDisplay2, targetPackage, BuildConfig.DEBUG && SimMode.ENABLED);
+    }
+
+    /**
+     * Saf çekirdek (birim test edilir): [simMode] açıkken sim yer tutucu haritası da "yerinde kalır" hedefidir —
+     * aksi halde yansıtma açıkken her açılış yer tutucuyu ana ekrana taşıyıp yeniden başlatırdı.
+     */
+    static boolean shouldEvictFromCluster(String appOnDisplay2, String targetPackage, boolean simMode) {
         if (appOnDisplay2 == null || appOnDisplay2.isEmpty() || "com.mapcontrol".equals(appOnDisplay2)) {
             return false;
         }
         String target = targetPackage != null ? targetPackage.trim() : "";
-        return !(AppLaunchHelper.GOOGLE_MAPS_PACKAGE.equals(target) && target.equals(appOnDisplay2));
+        boolean targetStays = AppLaunchHelper.GOOGLE_MAPS_PACKAGE.equals(target) || (simMode && SIM_FALLBACK_PACKAGE.equals(target));
+        return !(targetStays && target.equals(appOnDisplay2));
     }
 
     /**
@@ -305,8 +395,10 @@ public class ClusterDisplayManager {
 
             // sh -c olmadan exec komutu tokenize eder; '|' ve grep dumpsys'e argüman gidip filtre uygulanmaz,
             // tüm döküm (yüzlerce KB) okunur ve display 2'de olmayan son paket seçilebilirdi. Süreç de kapatılmazdı.
+            // Araçta gösterge ekranı 2'dir (eski davranış); simülatörde açıkça belirtilen sanal ekrana bakılır.
+            int clusterId = BuildConfig.DEBUG && SimMode.ENABLED ? SimMode.clusterDisplayId() : 2;
             Process process = Runtime.getRuntime().exec(new String[]{
-                    "sh", "-c", "dumpsys activity activities | grep -A 5 'displayId=2'"});
+                    "sh", "-c", "dumpsys activity activities | grep -A 5 'displayId=" + clusterId + "'"});
             String lastPackage = null;
             try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream()))) {
                 String line;

@@ -114,6 +114,33 @@ adb -e install -r app/build/outputs/apk/debug/app-debug.apk
 adb -e shell am start -n com.mapcontrol/.ui.activity.MainActivity
 ```
 
+**Simülatör (iki ekran, tek komut):** Android Automotive emülatöründe multimedya ve gösterge ekranlarını birlikte açar; araç komutu gönderilmez.
+
+```bash
+./start-simulator.sh          # emülatör + debug APK + "Chery Multimedia" ve "Chery Cluster" pencereleri
+./start-simulator.sh stop     # pencereleri ve emülatörü kapatır
+```
+
+Gerekenler: `MapControl_AAOS34` AVD'si (API 34, x86_64) ve `--new-display` destekleyen scrcpy (≥ 3; yollar `EMULATOR_BIN`, `SCRCPY_BIN` ile değiştirilir). Gösterge ekranı her çalışmada yeniden oluşturulur; kimliği betik bulur ve uygulamaya `debug.mapcontrol.cluster_display` özelliğiyle bildirir. Sim modunda (`debug.mapcontrol.sim=1`, yalnızca debug derlemede) araç yazmaları engellenir ve gösterge ekranında `ClusterSimActivity` demo verisi gösterir.
+
+**Cluster simülatörü (debug):** Çalışan simülatörü derlemeden kontrol eden komutlar (`./start-simulator.sh` ile aynı betik):
+
+```bash
+./start-simulator.sh scenario parked|assist|drive|door|lowfuel   # gösterge senaryosu
+./start-simulator.sh capture cluster.png                         # gösterge ekranını PNG olarak yakala
+./start-simulator.sh nav on|off                                  # yansıtma aç/kapat (MapControlService bench yolu)
+./start-simulator.sh status                                      # sim property + gösterge ekranı özeti
+```
+
+Senaryolar: `parked` (P, %75, el freni), `assist` (N, sürüş destek görünümü), `drive` (D, launcher demo hız döngüsü), `door` (sürücü kapısı açık), `lowfuel` (%8). İki ekran tek durum paylaşır: hız, sürüş modu, kapı/bagaj, far ve medya launcher'ın demo kaynağından (`--ez launcher_demo true`) göstergeye akar; yakıt, menzil, odometre, yol bilgisayarı ve dış sıcaklığı gösterge motoru hesaplar ve launcher'a yansıtır. Doğrudan kontrol yayınları (detaylar `docs/cluster-sim/DESIGN.md`):
+
+```bash
+adb -s emulator-5556 shell am broadcast --user current -a com.mapcontrol.sim.SCENARIO --es name drive
+adb -s emulator-5556 shell am broadcast --user current -a com.mapcontrol.sim.STATE --es gear D --ei speed_limit 50
+adb -s emulator-5556 shell am broadcast --user current -a com.mapcontrol.sim.CAPTURE
+adb -s emulator-5556 shell content read --user 10 --uri content://com.mapcontrol.sim.capture/cluster.png > render.png   # `content` yalnız sayısal kullanıcı kabul eder
+```
+
 ---
 
 Başka bir sorun mu buldunuz? [Issue açın](https://github.com/berkpekatik/MapControl/issues).

@@ -796,7 +796,19 @@ public class VDConnector {
         }
     }
 
+    /** Simülatör modunda araç yazması yok: ne binder'a gider ne bağlantı bekleyen tampona alınır. */
+    private boolean blockedBySimulation(VDEvent vDEvent) {
+        if (!VDConfigUtil.SIM_MODE) {
+            return false;
+        }
+        Log.i("MapControlSim", "araç yazması engellendi: service=" + this.mServiceInfo.getServiceName() + " eventId=" + vDEvent.getId());
+        return true;
+    }
+
     public void set(VDEvent vDEvent) {
+        if (blockedBySimulation(vDEvent)) {
+            return;
+        }
         if (this.mServiceInfo.isExist()) {
             if (this.mIVDBus == null) {
                 bindService();
@@ -834,6 +846,9 @@ public class VDConnector {
     }
 
     public void setOnce(VDEvent vDEvent) {
+        if (blockedBySimulation(vDEvent)) {
+            return;
+        }
         if (this.mServiceInfo.isExist()) {
             if (this.mIVDBus == null) {
                 bindService();
