@@ -100,7 +100,7 @@ Rehber ve arama geçmişi yalnızca ana ünitede, ekranda göstermek için kulla
 ./gradlew :app:assembleDebug :app:testDebugUnitTest
 ```
 
-**Araca kurulum:** `local.properties.example` dosyasını `local.properties` olarak kopyalayıp `RELEASE_STORE_PASSWORD` ve `RELEASE_KEY_PASSWORD` değerlerini doldurun, sonra:
+**Araca kurulum:** `local.properties.example` dosyasını `local.properties` olarak kopyalayıp keystore yolunu (`RELEASE_STORE_FILE`) ve `RELEASE_STORE_PASSWORD` / `RELEASE_KEY_PASSWORD` değerlerini doldurun (eksikse derleme imzasız çıkar ve `install.sh` kuramaz). Araçta kurulu sürüm hangi anahtarla imzalandıysa aynı anahtar gerekir; farklıysa `pm install -r` reddeder. Sonra:
 
 ```bash
 ./install.sh      # release APK'yı derler, adb ile yükler

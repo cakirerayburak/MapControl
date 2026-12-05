@@ -113,8 +113,9 @@ public final class AppLaunchHelper {
      * Google Maps on a non-default display tries {@code EmbeddedClusterActivity} first, then the normal launcher.
      */
     public static void launchAppOnDisplay(Context context, String packageName, int displayId, int additionalFlags) {
-        if (displayId < 0) {
-            // Geçerli gösterge ekranı yok (simülasyon): -1 "belirtilmemiş" sayılıp uygulama ana ekranda açılırdı; hiç başlatmayız.
+        if (BuildConfig.DEBUG && SimMode.ENABLED && displayId < 0) {
+            // Simülasyonda geçerli gösterge ekranı yok: -1 "belirtilmemiş" sayılıp uygulama ana ekranda açılırdı; hiç başlatmayız.
+            // Yalnız sim açıkken: üretimde bu değer hiç oluşmaz (bkz. getClusterDisplayId), üretim davranışı değişmez.
             Log.w(TAG, "launchAppOnDisplay: geçerli ekran yok, başlatılmadı: " + packageName);
             return;
         }

@@ -33,6 +33,12 @@ class SimControlReceiver : BroadcastReceiver() {
     }
 
     override fun onReceive(context: Context, intent: Intent) {
+        // Yalnız sim açıkken tepki verir: alıcı dışarıdan çağrılabilir (exported). Araçta debug derlemede
+        // (özellik ayarlanmamış) hiçbir yayın — NAV dahil, yansıtmayı değiştiren üretim düğmesi — hiçbir şey yapmaz.
+        if (!(BuildConfig.DEBUG && SimMode.ENABLED)) {
+            Log.w(TAG, "${intent.action} yoksayıldı: sim modu kapalı")
+            return
+        }
         when (intent.action) {
             ClusterSimControl.ACTION_SCENARIO -> {
                 val scenario = ClusterSimControl.scenarioFrom(intent.getStringExtra(ClusterSimControl.EXTRA_NAME))
@@ -74,8 +80,7 @@ class SimControlReceiver : BroadcastReceiver() {
                 // Yansıtma on/off: üretim yolunun AYNI düğmesi (MapControlService BENCH eylemi →
                 // ClusterDisplayManager). Kendi servisimiz olduğu için başlatma aynı kullanıcıda kalır;
                 // shell'in run-as yolu (kullanıcı 0 kimliği) kullanıcı 10'daki süreçte
-                // INTERACT_ACROSS_USERS_FULL ile engellenir. Yalnız sim açıkken tepki verir.
-                if (!(BuildConfig.DEBUG && SimMode.ENABLED)) return
+                // INTERACT_ACROSS_USERS_FULL ile engellenir.
                 val on = ClusterSimControl.navFrom(intent.getStringExtra(ClusterSimControl.EXTRA_NAV))
                 if (on == null) {
                     Log.w(TAG, "NAV: bilinmeyen değer: ${intent.getStringExtra(ClusterSimControl.EXTRA_NAV)}")

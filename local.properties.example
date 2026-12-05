@@ -2,8 +2,15 @@
 # Do NOT commit local.properties (it is in .gitignore).
 #
 # Android Studio usually creates local.properties with sdk.dir.
-# Add the two lines below for release signing.
+# Add the lines below for release signing. Without RELEASE_STORE_FILE and the
+# two passwords, assembleRelease outputs app-release-unsigned.apk and
+# install.sh cannot install it.
 
-# Release keystore passwords (required for signed release builds)
+# SDK location (optional when ANDROID_HOME is set)
+#sdk.dir=/path/to/Android/sdk
+
+# Release keystore (required for signed release builds; *.jks is git-ignored)
+RELEASE_STORE_FILE=/path/to/mapcontrol-release.jks
+RELEASE_KEY_ALIAS=mapcontrol
 RELEASE_STORE_PASSWORD=your_keystore_password
 RELEASE_KEY_PASSWORD=your_key_password

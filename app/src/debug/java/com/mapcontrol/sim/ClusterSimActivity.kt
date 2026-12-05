@@ -49,6 +49,9 @@ class ClusterSimActivity : Activity() {
     /** Yakalama yeniden deneme sayacı (görünüm henüz ölçülmemişse). */
     private var captureRetries = 0
 
+    /** onCreate kurulumu tamamlandı mı: sim kapalıysa etkinlik erken kapatılır, yaşam döngüsü adımları (tik, alıcı) atlanır. */
+    private var attached = false
+
     /** Etkinlik çalışırken -a biçimindeki kontrol yayınları için dinamik kayıt (aynı durumsuz alıcı). */
     private val controlReceiver = SimControlReceiver()
 
@@ -109,6 +112,13 @@ class ClusterSimActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Sim kapalıysa (araçta debug derleme: debug.mapcontrol.sim ayarlı değil) bu ekran hiç açılmaz: sahte gösterge
+        // birincil (multimedya) ekrana düşmez, hiçbir durum değişmez. Yaşam döngüsü adımları [attached] ile atlanır.
+        if (!SimMode.ENABLED) {
+            Log.w(TAG, "Sim modu kapalı: gösterge simülasyonu açılmadı (debug.mapcontrol.sim=1 gerekir)")
+            finish()
+            return
+        }
         SimControlReceiver.registerActivity(this)
         SimControlReceiver.consumePendingScenario()?.let { scenario = it }
         // Ters yön köprüsü: senaryo değerleri launcher arayüzüne akar. Launcher'dan bağımsız atanır: süreç yeniden
@@ -150,27 +160,32 @@ class ClusterSimActivity : Activity() {
         content.addView(carView, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         setContentView(content)
+        attached = true
         sampleAndRender()
     }
 
     // Tik ve geçiş animasyonu görünürlüğe (start/stop) bağlı: odağın launcher'a ya da başka bir ekrana geçmesi bu
     // ekranı durdurmaz; gösterge ekrandan kalkınca (yansıtma üstüne geldi, başka etkinlik kapattı) durur.
+    // Sim kapalı erken kapatmada (attached=false) hiçbir adım atılmaz: görünüm ve alıcı oluşturulmamıştır.
     override fun onStart() {
         super.onStart()
+        if (!attached) return
         main.removeCallbacks(tick)
         main.post(tick)
     }
 
     override fun onStop() {
         main.removeCallbacks(tick)
-        carView.cancelAnimation()
+        if (attached) carView.cancelAnimation()
         super.onStop()
     }
 
     override fun onDestroy() {
-        unregisterReceiver(controlReceiver)
-        SimControlReceiver.registerActivity(null)
-        LauncherDemo.simSource = null
+        if (attached) {
+            unregisterReceiver(controlReceiver)
+            SimControlReceiver.registerActivity(null)
+            LauncherDemo.simSource = null
+        }
         super.onDestroy()
     }
 
