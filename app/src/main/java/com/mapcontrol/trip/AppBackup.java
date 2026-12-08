@@ -1,7 +1,11 @@
+// Degisiklik (MapControl fork, Eray Burak ÇAKIR, 2026-12): camera.resIndex ust siniri Ultra/Ultra+
+// icin RecMode.MAX_RES_INDEX (0..4) olarak genisletildi.
+// Temel: MapControl (c) Berk Pekatik, Apache License 2.0; orijinal telif ve lisans bildirimleri korundu.
 package com.mapcontrol.trip;
 
 import android.content.SharedPreferences;
 
+import com.mapcontrol.dvr.RecMode;
 import com.mapcontrol.launcher.Profiles;
 import com.mapcontrol.launcher.SahneSlots;
 import com.mapcontrol.launcher.TurkishPlateFormat;
@@ -234,7 +238,7 @@ public final class AppBackup {
 
         bool("camera", "autoInternal", FILE_CAMERA, "autoInternal");
         bool("camera", "autoUsb", FILE_CAMERA, "autoUsb");
-        integer("camera", "resIndex", FILE_CAMERA, "resIndex", 0, 2);
+        integer("camera", "resIndex", FILE_CAMERA, "resIndex", 0, RecMode.MAX_RES_INDEX);
 
         bool("sunroofOverlay", "enabled", FILE_SUNROOF, "sunroof_gesture_overlay_enabled");
         integer("sunroofOverlay", "mode", FILE_SUNROOF, "sunroof_gesture_overlay_mode", 0, 2);

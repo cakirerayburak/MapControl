@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Degisiklik (MapControl fork, Eray Burak ÇAKIR, 2026-12): Kamera 360 kayit modu ve kalite kademeleri
+     (On + Arka, Ultra, Ultra+) dizeleri eklendi.
+     Temel: MapControl (c) Berk Pekatik, Apache License 2.0; orijinal telif ve lisans bildirimleri korundu. -->
 <resources>
     <string name="common_on">On</string>
     <string name="common_off">Off</string>
@@ -344,10 +347,22 @@
     <string name="camera360_usb_low">Not enough space: at least %1$s of free space is required</string>
     <string name="camera360_cam_signals">Camera Signals</string>
     <string name="camera360_settings_title">Recording Settings</string>
-    <string name="camera360_res_help_high">HD - highest detail</string>
+    <string name="camera360_res_low">Low</string>
+    <string name="camera360_res_mid">Medium</string>
+    <string name="camera360_res_high">High</string>
+    <string name="camera360_res_ultra">Ultra</string>
+    <string name="camera360_res_ultra_plus">Ultra+</string>
+    <string name="camera360_res_help_high">HD - balanced high detail</string>
     <string name="camera360_res_help_mid">Balanced quality and size</string>
     <string name="camera360_res_help_low">Smallest file size</string>
+    <string name="camera360_res_help_ultra">High detail (hardware H.264)</string>
+    <string name="camera360_res_help_ultra_plus">Highest detail (1:1 native, hardware H.264)</string>
     <string name="camera360_resolution">Resolution</string>
+    <string name="camera360_rec_cams">Recording cameras</string>
+    <string name="camera360_rec_cams_four">4 cameras</string>
+    <string name="camera360_rec_cams_front_rear">Front + Rear</string>
+    <string name="camera360_rec_cams_help">Single canvas %1$d\u00d7%2$d, %3$d\u00d7%4$d per camera. Applies to in-car recording and single-canvas USB recording; Separate files uses its own camera selection.</string>
+    <string name="camera360_rec_cams_detail_low">Medium/Low reduces image detail.</string>
     <string name="camera360_estimate">≈ %1$s/min • 1 h ≈ %2$s</string>
     <string name="camera360_rec_start">Start Recording</string>
     <string name="camera360_rec_stop">Stop Recording</string>
@@ -447,7 +462,7 @@
     <string name="camera360_cancel">Cancel</string>
     <string name="camera360_auto_recording_line">Recording · %1$s · %2$s</string>
     <string name="camera360_usb_auto">Auto-record with ignition</string>
-    <string name="camera360_usb_loop_note">Recording is split into 3-minute clips. When the USB fills up, the oldest clips are deleted; copy clips you want to keep elsewhere.</string>
+    <string name="camera360_usb_loop_note">Recording is split into 3-minute clips and keeps 10% free space reserved. When the USB fills up, the oldest clips are deleted; copy clips you want to keep elsewhere.</string>
     <string name="camera360_usb_auto_note">With the ignition on and a USB drive plugged in, records automatically with these settings.</string>
     <string name="camera360_turn_cam">Side camera on cluster with turn signal</string>
     <string name="camera360_turn_cam_note">When cluster projection is on, the left or right camera appears at the top of the cluster as soon as you signal.</string>

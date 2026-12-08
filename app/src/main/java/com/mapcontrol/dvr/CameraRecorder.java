@@ -1,3 +1,7 @@
+// Degisiklik (MapControl fork, Eray Burak ÇAKIR, 2026-12): RecMode alan start overload'u eklendi;
+// tek tuvalde kamera listesi ve mozaik satiri moddan gelir, kopya talebi RecMode.recordCopyMode ile,
+// CPU yolu frontRear bilgi tasiyan 9 parametreli composeMosaic cagrisiyle calisir.
+// Temel: MapControl (c) Berk Pekatik, Apache License 2.0; orijinal telif ve lisans bildirimleri korundu.
 package com.mapcontrol.dvr;
 
 import android.media.MediaCodec;
@@ -75,6 +79,7 @@ public class CameraRecorder {
     private volatile Thread worker;
     private volatile boolean recording;
     private volatile boolean stopping;
+    private volatile boolean abortedByZeroCopyLoss;
 
     // Aktif kayit yapilandirmasi (start'ta sabitlenir, kayit boyunca degismez)
     private int recWidth = WIDTH;
@@ -82,27 +87,30 @@ public class CameraRecorder {
     private boolean separateMode;
     /** Ayri kayitta kaydedilen kameralar (kamera sirasi 0=On,1=Sag,2=Sol,3=Arka); her biri bir dosya. */
     private int[] recCams = ALL_CAMS;
+    /** Tek tuvalin mozaik modu (FOUR_CAMERAS / FRONT_REAR); start'ta sabitlenir. */
+    private RecMode recMode = RecMode.FOUR_CAMERAS;
     /** true: GPU yuzey yolu denenmez, dogrudan CPU yoluyla kodlanir (Gelismis ayarlar). */
     private boolean forceCpu;
-    private File outDir;
+    private volatile File outDir;
     /** 0: tek dosya; >0: bu surede bir sonraki anahtar karede yeni dosyaya gecilir. */
     private long segmentMs;
     /** true ise her klip adina DvrClipStore.nextId ile artan "_id_N" eklenir. */
     private boolean sequentialIds;
     private long lastClipId;
     private final List<File> outFiles = new ArrayList<>();
-    /** Kapanmis segmentlerin toplam boyutu (getTotalBytes icin). */
-    private volatile long closedBytes;
+    /** Muxer'a yazilan toplam bayt sayisi (ana thread'de stat/length cagirisi olmadan). */
+    private volatile long totalWrittenBytes;
     private long segmentStartMs;
     private List<File> pendingFiles;
     private int rotationsPending;
 
-    /** Kayit veya kapanma suruyorsa true. */
+    /** Kayit veya kapanma suruyorsa (ya da eski kayit thread'i henuz bitmediyse) true. */
     public boolean isBusy() {
-        return recording || stopping;
+        Thread w = worker;
+        return recording || stopping || (w != null && w.isAlive());
     }
 
-    private File outFile;
+    private volatile File outFile;
     private long startMs;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
@@ -112,6 +120,10 @@ public class CameraRecorder {
 
     public boolean isSeparateMode() {
         return separateMode;
+    }
+
+    public File getOutDir() {
+        return outDir;
     }
 
     public File getOutFile() {
@@ -124,23 +136,21 @@ public class CameraRecorder {
         }
     }
 
-    /** Bu kaydin tum dosyalarinin toplam boyutu (kapanmis segmentler dahil). */
+    /** Bu kaydin tum segmentlerinde muxer'a yazilan toplam boyut (ana thread'de bloklamaz). */
     public long getTotalBytes() {
-        long total = closedBytes;
-        synchronized (outFiles) {
-            for (File f : outFiles) {
-                if (f != null) total += f.length();
-            }
-        }
-        return total;
+        return totalWrittenBytes;
     }
 
     public long getElapsedMs() {
         return recording ? System.currentTimeMillis() - startMs : 0;
     }
 
-    /** Tek akis icin bitrate: 1280x800'de 8 Mbps, piksel oraniyla olceklenir. */
+    /** Tek akis icin bitrate: tanimli profilde acik hedef (or. 2560x800 -> 12 Mbps), aksi halde piksel orani. */
     public static int bitrateFor(int width, int height) {
+        int explicit = RecMode.profileBitrate(width, height);
+        if (explicit > 0) {
+            return explicit;
+        }
         long br = (long) BITRATE * width * height / ((long) WIDTH * HEIGHT);
         br = Math.max(400_000L, (br / 100_000L) * 100_000L);
         return (int) br;
@@ -203,38 +213,46 @@ public class CameraRecorder {
     }
 
     /**
-     * @param cams null ise tek tuval (mozaik, 4 kamera tek dosyada); aksi halde her secili kamera
+     * @param cams null ise tek tuval (mozaik, tek dosyada); aksi halde her secili kamera
      *             ayri dosyaya (tek kamera da secilebilir).
      * @param cpuOnly true ise GPU yuzey yolu denenmez.
      */
     public void start(File outDir, Listener listener, int width, int height, int[] cams,
                       long segmentMs, boolean sequentialIds, boolean cpuOnly) {
+        start(outDir, listener, width, height, cams, segmentMs, sequentialIds, cpuOnly,
+                RecMode.FOUR_CAMERAS);
+    }
+
+    /**
+     * @param cams null ise tek tuval (mozaik, tek dosyada); aksi halde her secili kamera
+     *             ayri dosyaya (tek kamera da secilebilir).
+     * @param mode tek tuvalin mozaik modu (4 kamera ya da On + Arka); ayri kayitta yok sayilir.
+     */
+    public void start(File outDir, Listener listener, int width, int height, int[] cams,
+                      long segmentMs, boolean sequentialIds, boolean cpuOnly, RecMode mode) {
+        if (mode == null) mode = RecMode.FOUR_CAMERAS;
         boolean separate = cams != null && cams.length > 0;
-        if (recording || stopping) {
-            return;
-        }
-        if (!outDir.exists() && !outDir.mkdirs()) {
-            postError(listener, "Klasor olusturulamadi: " + outDir.getAbsolutePath());
+        if (isBusy()) {
             return;
         }
         recWidth = width;
         recHeight = height;
         separateMode = separate;
-        recCams = separate ? cams.clone() : ALL_CAMS;
+        recMode = mode;
+        recCams = separate ? cams.clone() : mode.cams();
         forceCpu = cpuOnly;
         this.outDir = outDir;
         this.segmentMs = Math.max(0, segmentMs);
         this.sequentialIds = sequentialIds;
         lastClipId = 0;
-        closedBytes = 0;
+        totalWrittenBytes = 0;
+        abortedByZeroCopyLoss = false;
         pendingFiles = null;
         rotationsPending = 0;
-        List<File> files = buildFiles(new Date());
         synchronized (outFiles) {
             outFiles.clear();
-            outFiles.addAll(files);
         }
-        outFile = files.get(0);
+        outFile = null;
         recording = true;
         startMs = System.currentTimeMillis();
         segmentStartMs = SystemClock.elapsedRealtime();
@@ -278,14 +296,21 @@ public class CameraRecorder {
         final Thread w = worker;
         new Thread(() -> {
             if (w != null) {
-                try {
-                    w.join(10_000);
-                } catch (InterruptedException ignored) {
+                while (w.isAlive()) {
+                    try {
+                        w.join(10_000);
+                    } catch (InterruptedException ignored) {
+                        break;
+                    }
+                    if (w.isAlive()) {
+                        Log.w(TAG, "kayit thread'i henuz kapanmadi, bekleniyor");
+                    }
                 }
             }
+            final File stoppedFile = outFile;
             stopping = false;
             if (listener != null) {
-                mainHandler.post(() -> listener.onStopped(outFile, elapsed));
+                mainHandler.post(() -> listener.onStopped(stoppedFile, elapsed));
             }
         }, "dvr-stop").start();
     }
@@ -319,50 +344,124 @@ public class CameraRecorder {
     }
 
     private void runRecording(Listener listener) {
+        File dir = outDir;
+        if (dir == null || (!dir.exists() && !dir.mkdirs())) {
+            if (worker == Thread.currentThread()) {
+                recording = false;
+                worker = null;
+            }
+            if (!stopping) {
+                postError(listener, "Klasor olusturulamadi: " + (dir != null ? dir.getAbsolutePath() : "null"));
+            }
+            return;
+        }
         hub.acquire(HUB_TAG, null);
         List<Sink> sinks = new ArrayList<>();
         boolean glPath = false;
         try {
-            List<File> files = getOutFiles();
-            try {
+            List<File> files = buildFiles(new Date());
+            synchronized (outFiles) {
+                outFiles.clear();
+                outFiles.addAll(files);
+            }
+            final File startedFile = files.get(0);
+            outFile = startedFile;
+            boolean strictUltra = RecMode.requiresStrictHardwarePath(recWidth, recHeight, separateMode);
+            String hwCodecName = null;
+            if (strictUltra) {
                 if (forceCpu) {
-                    throw new IllegalStateException("CPU yolu secili (Gelismis ayarlar)");
+                    throw new IllegalStateException("Ultra/Ultra+ kaydi CPU modunda desteklenmez");
+                }
+                int targetBitrate = bitrateFor(recWidth, recHeight);
+                hwCodecName = HardwareEncoderProbe.findHardwareAvcEncoder(
+                        recWidth, recHeight, FPS, targetBitrate);
+                if (hwCodecName == null) {
+                    throw new IllegalStateException("Donanimsal H.264 kodlayici "
+                            + recWidth + "x" + recHeight + " profilini desteklemiyor");
+                }
+                int[] minGeo = hub.minVerifiedGeometry(recCams);
+                int[] reqCell = RecMode.requiredCellSize(recWidth, recHeight, recMode.rows(), false);
+                if (minGeo == null || !RecMode.nativeGeometrySufficient(
+                        minGeo[0], minGeo[1], reqCell[0], reqCell[1])) {
+                    String actual = minGeo != null ? (minGeo[0] + "x" + minGeo[1]) : "dogrulanmadi";
+                    throw new IllegalStateException("Kamera dogal cozunurlugu yetersiz ("
+                            + actual + " < " + reqCell[0] + "x" + reqCell[1] + ")");
                 }
                 for (File f : files) {
-                    sinks.add(createSink(f, true));
+                    sinks.add(createSink(f, true, hwCodecName));
                 }
                 Surface[] surfaces = new Surface[sinks.size()];
                 for (int i = 0; i < surfaces.length; i++) {
                     surfaces[i] = sinks.get(i).inputSurface;
                 }
                 glPath = engine.startRecording(new CameraGlEngine.RecordConfig(surfaces,
-                        recWidth, recHeight, separateMode, recCams, CAM_SUFFIX, overlayProvider));
-            } catch (Exception e) {
-                if (forceCpu) Log.i(TAG, e.getMessage());
-                else Log.w(TAG, "yuzey encoder kurulamadi", e);
-            }
-            if (!glPath) {
-                Log.w(TAG, "GL kayit yolu yok, CPU yoluna geciliyor");
-                releaseSinks(sinks);
-                sinks.clear();
-                for (File f : files) {
-                    sinks.add(createSink(f, false));
+                        recWidth, recHeight, false, recCams, CAM_SUFFIX, overlayProvider,
+                        recMode.rows(), true, () -> {
+                            abortedByZeroCopyLoss = true;
+                            recording = false;
+                        }));
+                if (!glPath) {
+                    throw new IllegalStateException("Ultra/Ultra+ icin Zero-Copy GPU yolu kurulamadi");
+                }
+            } else {
+                try {
+                    if (forceCpu) {
+                        throw new IllegalStateException("CPU yolu secili (Gelismis ayarlar)");
+                    }
+                    for (File f : files) {
+                        sinks.add(createSink(f, true, null));
+                    }
+                    Surface[] surfaces = new Surface[sinks.size()];
+                    for (int i = 0; i < surfaces.length; i++) {
+                        surfaces[i] = sinks.get(i).inputSurface;
+                    }
+                    if (separateMode) {
+                        glPath = engine.startRecording(new CameraGlEngine.RecordConfig(surfaces,
+                                recWidth, recHeight, separateMode, recCams, CAM_SUFFIX, overlayProvider));
+                    } else {
+                        // Tek tuval: mozaik satir sayisi moddan gelir (FOUR 2, FRONT_REAR 1).
+                        glPath = engine.startRecording(new CameraGlEngine.RecordConfig(surfaces,
+                                recWidth, recHeight, separateMode, recCams, CAM_SUFFIX, overlayProvider,
+                                recMode.rows()));
+                    }
+                } catch (Exception e) {
+                    if (forceCpu) Log.i(TAG, e.getMessage());
+                    else Log.w(TAG, "yuzey encoder kurulamadi", e);
+                }
+                if (!glPath) {
+                    Log.w(TAG, "GL kayit yolu yok, CPU yoluna geciliyor");
+                    releaseSinks(sinks);
+                    sinks.clear();
+                    for (File f : files) {
+                        sinks.add(createSink(f, false, null));
+                    }
                 }
             }
+            String activeCodec = !sinks.isEmpty() && sinks.get(0).codec != null
+                    ? sinks.get(0).codec.getName() : (hwCodecName != null ? hwCodecName : "unknown");
             Log.i(TAG, "kayit basladi (" + (glPath ? "GL yuzey" : "CPU") + ", "
-                    + recWidth + "x" + recHeight + (separateMode ? ", ayri " + java.util.Arrays.toString(recCams) : ", mozaik") + ")");
+                    + recWidth + "x" + recHeight + ", " + (bitrateFor(recWidth, recHeight) / 1000) + " kbps, "
+                    + "codec=" + activeCodec + ", zeroCopy=" + engine.isZeroCopyActive()
+                    + (separateMode
+                    ? ", ayri " + java.util.Arrays.toString(recCams)
+                    : ", mozaik " + recMode) + ")");
             if (listener != null) {
-                mainHandler.post(() -> listener.onStarted(outFile));
+                mainHandler.post(() -> listener.onStarted(startedFile));
             }
             if (glPath) {
                 runSurfaceLoop(sinks);
+                if (abortedByZeroCopyLoss) {
+                    throw new IllegalStateException("Zero-Copy akisi kesildi; Ultra/Ultra+ kayit durduruldu");
+                }
             } else {
                 runBufferLoop(sinks);
             }
         } catch (Exception e) {
             Log.w(TAG, "kayit hata", e);
             recording = false; // or. USB cikarildi: yazma hatasi kaydi bitirir
-            postError(listener, "Kayit hatasi: " + e.getMessage());
+            if (!stopping) {
+                postError(listener, "Kayit hatasi: " + e.getMessage());
+            }
         } finally {
             if (glPath) {
                 engine.stopRecording();
@@ -370,10 +469,14 @@ public class CameraRecorder {
             releaseSinks(sinks);
             hub.clearDemand(HUB_TAG);
             hub.release(HUB_TAG);
+            if (worker == Thread.currentThread()) {
+                recording = false;
+                worker = null;
+            }
         }
     }
 
-    private Sink createSink(File file, boolean surfaceInput) throws Exception {
+    private Sink createSink(File file, boolean surfaceInput, String requiredCodecName) throws Exception {
         Sink sink = new Sink();
         MediaFormat format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, recWidth, recHeight);
         format.setInteger(MediaFormat.KEY_COLOR_FORMAT, surfaceInput
@@ -383,7 +486,9 @@ public class CameraRecorder {
         format.setInteger(MediaFormat.KEY_FRAME_RATE, FPS);
         format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2);
         try {
-            sink.codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
+            sink.codec = requiredCodecName != null
+                    ? MediaCodec.createByCodecName(requiredCodecName)
+                    : MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
             sink.codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
             if (surfaceInput) {
                 sink.inputSurface = sink.codec.createInputSurface();
@@ -460,6 +565,7 @@ public class CameraRecorder {
                 out.position(info.offset);
                 out.limit(info.offset + info.size);
                 sink.muxer.writeSampleData(sink.trackIndex, out, info);
+                totalWrittenBytes += info.size;
             }
             sink.codec.releaseOutputBuffer(outIdx, false);
             return (info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
@@ -505,9 +611,6 @@ public class CameraRecorder {
         }
         sink.muxer = null;
         sink.muxerStarted = false;
-        if (closed != null) {
-            closedBytes += closed.length();
-        }
         try {
             sink.muxer = new MediaMuxer(next.getAbsolutePath(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
         } catch (java.io.IOException e) {
@@ -560,13 +663,8 @@ public class CameraRecorder {
      */
     private void updateCopyDemand(int[] last) {
         for (int cam = 0; cam < CameraHub.CAM_COUNT; cam++) {
-            int mode;
-            if (separateMode && !contains(recCams, cam)) {
-                mode = HabNative.COPY_NONE; // kaydedilmeyen kamera kopyalanmaz
-            } else {
-                mode = separateMode && recHeight > hub.getFrameHeight(cam) / 2
-                        ? HabNative.COPY_FULL : HabNative.COPY_HALF;
-            }
+            int mode = RecMode.recordCopyMode(contains(recCams, cam), separateMode,
+                    recHeight, hub.getFrameHeight(cam), recMode.rows());
             if (last[cam] != mode) {
                 hub.setDemand(HUB_TAG, cam, mode, false);
                 last[cam] = mode;
@@ -625,7 +723,7 @@ public class CameraRecorder {
                         }
                     } else if (targets[0] != null) {
                         HabNative.composeMosaic(frames, widths, heights, targets[0],
-                                recWidth, recHeight, line1, line2);
+                                recWidth, recHeight, line1, line2, recMode == RecMode.FRONT_REAR);
                     }
                 });
                 long ptsUs = frameIndex * 1_000_000L / FPS;

@@ -1,3 +1,9 @@
+// Degisiklik (MapControl fork, Eray Burak ÇAKIR, 2026-12): Kayit ayarlarina "Kayit kameralari"
+// segmani (4 Kamera / On + Arka) ve tek yardim satiri eklendi; kayit surerken kilitli, cozunurluk
+// etiketleri/tahmin/yer hesabi kayit modunun boyutunu gosterir (dvr.usbRecordSize). Ultra/Ultra+
+// icin 4/5 kademeli secici, USB bellek depolama ozetinin arka planda olculmesi ve ana thread'de
+// dosya sistemine erisimin kaldirilmasi eklendi.
+// Temel: MapControl (c) Berk Pekatik, Apache License 2.0; orijinal telif ve lisans bildirimleri korundu.
 package com.mapcontrol.ui.builder;
 
 import android.animation.ObjectAnimator;
@@ -13,7 +19,6 @@ import android.graphics.drawable.LayerDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.os.Handler;
 import android.os.Looper;
-import android.os.StatFs;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -36,6 +41,7 @@ import com.mapcontrol.dvr.CameraRecorder;
 import com.mapcontrol.dvr.DvrClipStore;
 import com.mapcontrol.dvr.DvrController;
 import com.mapcontrol.dvr.HabNative;
+import com.mapcontrol.dvr.RecMode;
 import com.mapcontrol.ui.theme.UiStyles;
 
 import java.io.File;
@@ -162,10 +168,12 @@ public class Camera360TabBuilder {
     private final TextView[] camStateViews = new TextView[CAM_COUNT];
     private final GradientDrawable[] camTileBgs = new GradientDrawable[CAM_COUNT];
     private File usbRoot;
+    private DvrController.UsbStorageInfo cachedUsbInfo;
+    private int usbRefreshGen;
+    private boolean usbProbePending;
 
     // --- Kayit ayarlari (kayit baslamadan secilir, kayit suresince kilitli) ---
     private static final String PREFS = "camera360";
-    private int selectedResIndex = 0;
     // Gelismis ayarlar (kayit duzeni, kameralar, CPU/GPU, hizli okuma)
     private LinearLayout advancedColumn;
     private UiStyles.TernarySegmentHandle layoutSegment;
@@ -175,7 +183,10 @@ public class Camera360TabBuilder {
     private final TextView[] camChips = new TextView[4];
     private boolean recordStartPending;
     private LinearLayout settingsContainer;
+    private LinearLayout resColumn;
     private UiStyles.TernarySegmentHandle resSegment;
+    private UiStyles.TernarySegmentHandle recCamsSegment;
+    private TextView recCamsNote;
     private TextView estimateView;
     private final Handler ticker = new Handler(Looper.getMainLooper());
     /** recTick kuyrukta veya calisiyor (startRecTicker tekrar kurmaz). */
@@ -210,7 +221,6 @@ public class Camera360TabBuilder {
         this.recorder = dvr.recorder();
         dvr.setOverlaySuppliers(speedSupplier, gearSupplier);
         dvr.start();
-        selectedResIndex = dvr.getUsbResIndex();
         build();
     }
 
@@ -1362,6 +1372,7 @@ public class Camera360TabBuilder {
 
         LinearLayout resColumn = new LinearLayout(context);
         resColumn.setOrientation(LinearLayout.VERTICAL);
+        this.resColumn = resColumn;
         if (wide) {
             settingsContainer.addView(resColumn, new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
@@ -1370,31 +1381,44 @@ public class Camera360TabBuilder {
                     0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         }
 
-        String[] resLabels = new String[CameraRecorder.RESOLUTIONS.length];
-        for (int i = 0; i < resLabels.length; i++) {
-            int[] wh = CameraRecorder.RESOLUTIONS[i];
-            resLabels[i] = wh[0] + "\u00d7" + wh[1];
-        }
-        resSegment = UiStyles.addTernarySegmentedControl(context, resColumn,
-                context.getString(R.string.camera360_resolution),
-                resLabels,
-                new String[]{
-                        context.getString(R.string.camera360_res_help_high),
-                        context.getString(R.string.camera360_res_help_mid),
-                        context.getString(R.string.camera360_res_help_low)},
-                new int[]{0, 1, 2},
-                selectedResIndex,
+        rebuildResSegment();
+
+        // Kayit kameralari: tek tuvalde 4 kamera ya da On + Arka; kayit surerken kilitli.
+        LinearLayout recCamsBox = new LinearLayout(context);
+        recCamsBox.setOrientation(LinearLayout.VERTICAL);
+        card.addView(recCamsBox, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        recCamsSegment = UiStyles.addSegmentedControl(context, recCamsBox,
+                context.getString(R.string.camera360_rec_cams),
+                new String[]{context.getString(R.string.camera360_rec_cams_four),
+                        context.getString(R.string.camera360_rec_cams_front_rear)},
+                new String[]{"", ""},
+                new int[]{0, 1},
+                dvr.getRecMode() == RecMode.FRONT_REAR ? 1 : 0,
                 modeId -> {
                     if (usbActive() || recordStartPending) {
-                        resSegment.syncVisualFromModeId(selectedResIndex);
+                        recCamsSegment.syncVisualFromModeId(dvr.getRecMode() == RecMode.FRONT_REAR ? 1 : 0);
                         return;
                     }
-                    selectedResIndex = modeId;
-                    saveRecordSettings();
+                    RecMode next = modeId == 1 ? RecMode.FRONT_REAR : RecMode.FOUR_CAMERAS;
+                    if (!dvr.setRecMode(next)) {
+                        recCamsSegment.syncVisualFromModeId(dvr.getRecMode() == RecMode.FRONT_REAR ? 1 : 0);
+                        return;
+                    }
+                    rebuildResSegment();
                     updateResolutionUi();
-                    refreshUsbInfo();
+                    if (cachedUsbInfo != null) {
+                        applyUsbInfoToUi(cachedUsbInfo);
+                    } else {
+                        refreshUsbInfo();
+                    }
                 });
-        hideSegmentHelp(resColumn);
+        recCamsNote = new TextView(context);
+        recCamsNote.setTextSize(12);
+        recCamsNote.setTextColor(themeColor(R.color.textSecondaryCool));
+        recCamsNote.setPadding(labelInset, dp(2), labelInset, 0);
+        recCamsBox.addView(recCamsNote, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
         estimateView = new TextView(context);
         estimateView.setTextSize(13);
@@ -1508,8 +1532,13 @@ public class Camera360TabBuilder {
                     }
                     dvr.setUsbSeparate(mode == 1);
                     refreshAdvancedUi();
+                    rebuildResSegment();
                     updateResolutionUi();
-                    refreshUsbInfo();
+                    if (cachedUsbInfo != null) {
+                        applyUsbInfoToUi(cachedUsbInfo);
+                    } else {
+                        refreshUsbInfo();
+                    }
                 });
         hideSegmentHelp(advancedColumn);
 
@@ -1777,20 +1806,34 @@ public class Camera360TabBuilder {
         return value;
     }
 
+    /** Secili USB kayit boyutu: ayri dosyalarda tam kare; tek tuvalde kayit modunun boyutu. */
     private int selectedWidth() {
-        return CameraRecorder.RESOLUTIONS[selectedResIndex][0];
+        return dvr.usbRecordSize()[0];
     }
 
     private int selectedHeight() {
-        return CameraRecorder.RESOLUTIONS[selectedResIndex][1];
+        return dvr.usbRecordSize()[1];
     }
 
-    private void saveRecordSettings() {
-        try {
-            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-                    .putInt("resIndex", selectedResIndex)
-                    .apply();
-        } catch (Throwable ignored) {
+    private String resTierLabel(int resId) {
+        switch (resId) {
+            case RecMode.RES_LOW: return context.getString(R.string.camera360_res_low);
+            case RecMode.RES_MEDIUM: return context.getString(R.string.camera360_res_mid);
+            case RecMode.RES_ULTRA: return context.getString(R.string.camera360_res_ultra);
+            case RecMode.RES_ULTRA_PLUS: return context.getString(R.string.camera360_res_ultra_plus);
+            case RecMode.RES_HIGH:
+            default: return context.getString(R.string.camera360_res_high);
+        }
+    }
+
+    private String resTierHelp(int resId) {
+        switch (resId) {
+            case RecMode.RES_LOW: return context.getString(R.string.camera360_res_help_low);
+            case RecMode.RES_MEDIUM: return context.getString(R.string.camera360_res_help_mid);
+            case RecMode.RES_ULTRA: return context.getString(R.string.camera360_res_help_ultra);
+            case RecMode.RES_ULTRA_PLUS: return context.getString(R.string.camera360_res_help_ultra_plus);
+            case RecMode.RES_HIGH:
+            default: return context.getString(R.string.camera360_res_help_high);
         }
     }
 
@@ -1816,9 +1859,66 @@ public class Camera360TabBuilder {
         }
     }
 
+    /** Cozunurluk segmentini kayit modunun profilleriyle kurar; mod/duzen degisince yeniden kurulur. */
+    private void rebuildResSegment() {
+        if (resColumn == null) return;
+        resColumn.removeAllViews();
+        RecMode.Profile[] profiles = dvr.usbProfiles();
+        String[] resLabels = new String[profiles.length];
+        String[] resHelps = new String[profiles.length];
+        int[] modeIds = new int[profiles.length];
+        for (int i = 0; i < profiles.length; i++) {
+            RecMode.Profile p = profiles[i];
+            resLabels[i] = resTierLabel(p.resId) + "\n" + p.width + "\u00d7" + p.height;
+            resHelps[i] = resTierHelp(p.resId);
+            modeIds[i] = p.resId;
+        }
+        int effRes = dvr.getUsbResIndex();
+        resSegment = UiStyles.addSegmentedControl(context, resColumn,
+                context.getString(R.string.camera360_resolution),
+                resLabels,
+                resHelps,
+                modeIds,
+                effRes,
+                modeId -> {
+                    if (usbActive() || recordStartPending || !dvr.setUsbResIndex(modeId)) {
+                        resSegment.syncVisualFromModeId(dvr.getUsbResIndex());
+                        return;
+                    }
+                    updateResolutionUi();
+                    if (cachedUsbInfo != null) {
+                        applyUsbInfoToUi(cachedUsbInfo);
+                    } else {
+                        refreshUsbInfo();
+                    }
+                });
+        if (profiles.length >= 4) {
+            resSegment.useTwoRows();
+        }
+        hideSegmentHelp(resColumn);
+        // Yeni tanitici kurulum aninda kilit durumuna esitlenir (kayit/bekleme disinda acik).
+        resSegment.setInteractionEnabled(!(usbActive() || recordStartPending));
+    }
+
     private void updateResolutionUi() {
+        int effRes = dvr.getUsbResIndex();
         if (resSegment != null) {
-            resSegment.syncVisualFromModeId(selectedResIndex);
+            resSegment.syncVisualFromModeId(effRes);
+        }
+        if (recCamsSegment != null) {
+            recCamsSegment.syncVisualFromModeId(dvr.getRecMode() == RecMode.FRONT_REAR ? 1 : 0);
+        }
+        if (recCamsNote != null) {
+            // Tek yardim satiri: secili kalitede modun video boyutu + kamera basina gorunum;
+            // arac ici/tek tuval USB'ye uygulanir, ayri dosyalar kendi secimini kullanir.
+            int[] wh = dvr.getRecMode().resolution(effRes);
+            int cellH = wh[1] / dvr.getRecMode().rows();
+            String tip = context.getString(R.string.camera360_rec_cams_help,
+                    wh[0], wh[1], wh[0] / 2, cellH);
+            if (RecMode.isReducedDetail(effRes)) {
+                tip += " " + context.getString(R.string.camera360_rec_cams_detail_low);
+            }
+            recCamsNote.setText(tip);
         }
         if (estimateView != null) {
             long bpm = CameraRecorder.bytesPerMinute(selectedWidth(), selectedHeight(), dvr.usbStreamCount());
@@ -1831,6 +1931,10 @@ public class Camera360TabBuilder {
     private void refreshSettingsState() {
         boolean locked = usbActive() || recordStartPending;
         if (resSegment != null) resSegment.setInteractionEnabled(!locked);
+        if (recCamsSegment != null) {
+            recCamsSegment.syncVisualFromModeId(dvr.getRecMode() == RecMode.FRONT_REAR ? 1 : 0);
+            recCamsSegment.setInteractionEnabled(!locked);
+        }
         if (settingsContainer != null) settingsContainer.setAlpha(locked ? 0.6f : 1f);
         refreshAdvancedUi();
     }
@@ -1990,6 +2094,8 @@ public class Camera360TabBuilder {
         leaveCurrentMode();
         mode = Mode.RECORD;
         showOnly(recordView);
+        rebuildResSegment();
+        updateResolutionUi();
         refreshUsbInfo();
         syncRecordingUi();
         refreshCamStatusDots();
@@ -2129,9 +2235,25 @@ public class Camera360TabBuilder {
     // ---------- USB / Kayit ----------
 
     private void refreshUsbInfo() {
-        usbRoot = DvrController.findUsbRoot(context);
         refreshUsbAutoUi();
-        if (usbRoot == null) {
+        if (cachedUsbInfo == null && !usbRecording() && recButton != null) {
+            recButton.setEnabled(false);
+        }
+        final int gen = ++usbRefreshGen;
+        usbProbePending = true;
+        dvr.probeUsbStorageAsync(info -> {
+            if (gen != usbRefreshGen) return;
+            usbProbePending = false;
+            cachedUsbInfo = info;
+            applyUsbInfoToUi(info);
+        });
+    }
+
+    /** Son USB bellek olcum ozetini ana thread'de I/O yapmadan UI'ya uygular (%10 rezerv dahil). */
+    private void applyUsbInfoToUi(DvrController.UsbStorageInfo info) {
+        refreshUsbAutoUi();
+        usbRoot = info != null ? info.usbRoot : null;
+        if (info == null || usbRoot == null || info.totalBytes <= 0 || info.freeBytes < 0) {
             usbStateView.setText(R.string.camera360_usb_disconnected);
             usbStateView.setTextColor(COLOR_REC);
             setDot(COLOR_REC);
@@ -2145,48 +2267,38 @@ public class Camera360TabBuilder {
             refreshSettingsState();
             return;
         }
-        try {
-            StatFs fs = new StatFs(usbRoot.getAbsolutePath());
-            long total = fs.getTotalBytes();
-            long free = fs.getAvailableBytes();
-            usbStateView.setText(R.string.camera360_usb_connected);
-            usbStateView.setTextColor(COLOR_LIVE);
-            setDot(COLOR_LIVE);
-            usbPathView.setText(usbRoot.getAbsolutePath() + "/MapControl");
-            usbFreeView.setText(formatGb(free));
-            usbTotalView.setText(formatGb(total));
-            storageBar.setProgress(total > 0 ? (int) ((total - free) * 1000 / total) : 0);
-            if (usbRecording()) {
-                recButton.setEnabled(true);
-                refreshSettingsState();
-                return;
-            }
-            if (recorder.isBusy() || recordStartPending) {
-                recButton.setEnabled(false);
-                refreshSettingsState();
-                return;
-            }
-            // Dongusel silme: eski id'li klipler de kullanilabilir alan sayilir.
-            long reclaimable = DvrClipStore.reclaimableBytes(
-                    new File(usbRoot, DvrController.USB_DIR_NAME), dvr.activeBases());
-            long fit = CameraRecorder.estimateFitMinutes(free + reclaimable,
-                    selectedWidth(), selectedHeight(), dvr.usbStreamCount());
-            if (fit < MIN_FIT_MINUTES) {
-                usbFitView.setText("< " + formatDuration(MIN_FIT_MINUTES));
-                usbFitView.setTextColor(COLOR_REC);
-                recButton.setEnabled(false);
-                recStatusView.setText(context.getString(R.string.camera360_usb_low,
-                        formatDuration(MIN_FIT_MINUTES)));
-            } else {
-                usbFitView.setText(formatDuration(fit));
-                usbFitView.setTextColor(themeColor(R.color.textPrimary));
-                recButton.setEnabled(cameraSupported && !usbBlocked());
-            }
-        } catch (Throwable t) {
-            usbStateView.setText(R.string.camera360_usb_disconnected);
-            usbStateView.setTextColor(COLOR_REC);
-            setDot(COLOR_REC);
-            recButton.setEnabled(usbRecording());
+        long total = info.totalBytes;
+        long free = info.freeBytes;
+        usbStateView.setText(R.string.camera360_usb_connected);
+        usbStateView.setTextColor(COLOR_LIVE);
+        setDot(COLOR_LIVE);
+        usbPathView.setText(usbRoot.getAbsolutePath() + "/MapControl");
+        usbFreeView.setText(formatGb(free));
+        usbTotalView.setText(formatGb(total));
+        storageBar.setProgress((int) ((total - free) * 1000 / total));
+        if (usbRecording()) {
+            recButton.setEnabled(true);
+            refreshSettingsState();
+            return;
+        }
+        if (recorder.isBusy() || recordStartPending || usbProbePending) {
+            recButton.setEnabled(false);
+            refreshSettingsState();
+            return;
+        }
+        // Dongusel silme + %10 rezerv: kullanilabilir alan (bos + geri kazanilabilir - %10 rezerv).
+        long fit = CameraRecorder.estimateFitMinutes(info.usableBytes,
+                selectedWidth(), selectedHeight(), dvr.usbStreamCount());
+        if (fit < MIN_FIT_MINUTES) {
+            usbFitView.setText("< " + formatDuration(MIN_FIT_MINUTES));
+            usbFitView.setTextColor(COLOR_REC);
+            recButton.setEnabled(false);
+            recStatusView.setText(context.getString(R.string.camera360_usb_low,
+                    formatDuration(MIN_FIT_MINUTES)));
+        } else {
+            usbFitView.setText(formatDuration(fit));
+            usbFitView.setTextColor(themeColor(R.color.textPrimary));
+            recButton.setEnabled(cameraSupported && !usbBlocked());
         }
         refreshSettingsState();
     }
@@ -2219,7 +2331,7 @@ public class Camera360TabBuilder {
             recordStartPending = false;
             if (isUsbSource(src) && recStatusView != null) {
                 recStatusView.setText(context.getString(R.string.camera360_rec_active,
-                        "00:00", file.getName()));
+                        "00:00", file != null ? file.getName() : ""));
             }
             syncRecordingUi();
             maybeShowKillWarning();
@@ -2229,8 +2341,9 @@ public class Camera360TabBuilder {
         public void onStopped(DvrController.Source src, File file, long elapsedMs) {
             recordStartPending = false;
             if (isUsbSource(src) && recStatusView != null) {
-                recStatusView.setText(context.getString(R.string.camera360_rec_done,
-                        file.getName() + " \u00b7 " + formatGb(file.length())));
+                String sizeText = formatSize(recorder.getTotalBytes());
+                String doneLabel = file != null ? file.getName() + " \u00b7 " + sizeText : sizeText;
+                recStatusView.setText(context.getString(R.string.camera360_rec_done, doneLabel));
             }
             stopRecTicker();
             syncRecordingUi();

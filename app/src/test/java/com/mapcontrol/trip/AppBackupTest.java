@@ -1,3 +1,7 @@
+// Degisiklik (MapControl fork, Eray Burak ÇAKIR, 2026-12): kamera kayit kalite indeksinin Ultra/Ultra+
+// araligini (0..4) kabul etmesi, aralik disini reddetmesi icin test eklendi; diger testler degismedi.
+// Temel: MapControl (c) Berk Pekatik, Apache License 2.0; orijinal telif ve lisans bildirimleri korundu.
+// Bu dosya Apache License 2.0 kosullarina uygun olarak dagitilir; tam metin kok dizindeki LICENSE dosyasidir.
 package com.mapcontrol.trip;
 
 import static org.junit.Assert.assertEquals;
@@ -159,6 +163,23 @@ public class AppBackupTest {
         assertEquals("[app.power]", plan("{\"power\":3}").errors.toString());
         assertEquals("[app.projection.targetPackage]", plan("{\"projection\":{\"targetPackage\":\"../etc\"}}").errors.toString());
         assertEquals("[app.screen]", plan("{\"screen\":{\"w\":\"x\",\"h\":720}}").errors.toString());
+    }
+
+    @Test
+    public void cameraResIndexSupportsUltraAndUltraPlusAndRejectsOutOfRange() throws Exception {
+        for (int valid : new int[]{0, 1, 2, 3, 4}) {
+            FakeEnv src = new FakeEnv();
+            FakeEnv dst = new FakeEnv();
+            src.prefs(AppBackup.FILE_CAMERA).edit().putInt("resIndex", valid).commit();
+            JSONObject doc = AppBackup.export(src);
+            assertEquals(valid, doc.getJSONObject("camera").getInt("resIndex"));
+            AppBackup.Plan p = AppBackup.plan(doc, dst);
+            assertTrue("resIndex=" + valid + " " + p.errors, p.ok());
+            p.commit();
+            assertEquals(valid, dst.prefs(AppBackup.FILE_CAMERA).getInt("resIndex", -1));
+        }
+        assertEquals("[app.camera.resIndex]", plan("{\"camera\":{\"resIndex\":-1}}").errors.toString());
+        assertEquals("[app.camera.resIndex]", plan("{\"camera\":{\"resIndex\":5}}").errors.toString());
     }
 
     @Test

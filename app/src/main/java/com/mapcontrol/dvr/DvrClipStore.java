@@ -1,3 +1,6 @@
+// Degisiklik (MapControl fork, Eray Burak ÇAKIR, 2026-12): USB %10 rezerv histerezisi icin
+// iki esikli freeUpTo(dir, triggerFreeBytes, targetFreeBytes, ...) overload'u eklendi.
+// Temel: MapControl (c) Berk Pekatik, Apache License 2.0; orijinal telif ve lisans bildirimleri korundu.
 package com.mapcontrol.dvr;
 
 import android.os.StatFs;
@@ -15,6 +18,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.LongSupplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -256,18 +260,40 @@ public final class DvrClipStore {
      *               ve taninmayan dosyalara dokunulmaz (USB'de kullanici dosyalari icin).
      */
     public static long freeUpTo(File dir, long minFreeBytes, Set<String> excludeBases, boolean idOnly) {
-        long free = freeBytes(dir);
-        if (free < 0 || free >= minFreeBytes) {
+        return freeUpTo(dir, minFreeBytes, minFreeBytes, excludeBases, idOnly);
+    }
+
+    /**
+     * Iki esikli dongusel silme (histerezis): bos alan {@code triggerFreeBytes} altina inmedikce
+     * silme baslatilmaz; inerse en kucuk id'li kliplerden baslanarak {@code max(trigger, target)}
+     * ustune cikana kadar silinir.
+     */
+    public static long freeUpTo(File dir, long triggerFreeBytes, long targetFreeBytes,
+                                Set<String> excludeBases, boolean idOnly) {
+        return freeUpTo(dir, triggerFreeBytes, targetFreeBytes, excludeBases, idOnly, () -> freeBytes(dir));
+    }
+
+    static long freeUpTo(File dir, long triggerFreeBytes, long targetFreeBytes,
+                         Set<String> excludeBases, boolean idOnly, LongSupplier freeBytesProvider) {
+        long free = freeBytesProvider.getAsLong();
+        if (free < 0 || free >= triggerFreeBytes) {
             return free;
         }
+        long effectiveTarget = Math.max(triggerFreeBytes, targetFreeBytes);
         List<Clip> order = deletionOrder(list(dir, excludeBases), idOnly);
         int deleted = 0;
-        for (int i = 0; i < order.size() && free < minFreeBytes; i++) {
+        for (int i = 0; i < order.size() && free >= 0 && free < effectiveTarget; i++) {
             delete(order.get(i));
             deleted++;
-            free = freeBytes(dir);
+            free = freeBytesProvider.getAsLong();
         }
-        if (deleted > 0) Log.i(TAG, deleted + " eski klip alan icin silindi, bos=" + free);
+        if (deleted > 0) {
+            try {
+                Log.i(TAG, deleted + " eski klip alan icin silindi, bos=" + free);
+            } catch (RuntimeException ignored) {
+                // Saf JVM birim testlerinde android.util.Log mocksuz olabilir.
+            }
+        }
         return free;
     }
 

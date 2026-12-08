@@ -1,3 +1,7 @@
+// Degisiklik (MapControl fork, Eray Burak ÇAKIR, 2026-12): composeMosaic'e frontRear parametreli
+// 9 parametreli overload eklendi (8 parametreli imza ve native giris aynen korundu; frontRear
+// native taraf destekleyene kadar yok sayilir).
+// Temel: MapControl (c) Berk Pekatik, Apache License 2.0; orijinal telif ve lisans bildirimleri korundu.
 package com.mapcontrol.dvr;
 
 import android.util.Log;
@@ -271,8 +275,20 @@ public final class HabNative {
     public static void composeMosaic(java.nio.ByteBuffer[] srcs, int[] srcWidths, int[] srcHeights,
                                      java.nio.ByteBuffer out, int outW, int outH,
                                      String line1, String line2) {
+        composeMosaic(srcs, srcWidths, srcHeights, out, outW, outH, line1, line2, false);
+    }
+
+    /**
+     * 4 YUYV kareyi tek I420 mozaik kareye cevirir (kayit modu ile). frontRear: On + Arka
+     * tek sira yerlesimi istegi; native taraf su an desteklemedigi icin yok sayilir ve
+     * klasik yerlesim cizilir.
+     */
+    public static void composeMosaic(java.nio.ByteBuffer[] srcs, int[] srcWidths, int[] srcHeights,
+                                     java.nio.ByteBuffer out, int outW, int outH,
+                                     String line1, String line2, boolean frontRear) {
         if (!LOADED) return;
         try {
+            // TODO(dongu 6): frontRear yerlesimi (1280x400, tek satir) native tarafta sonraki asamada ekleniyor; su an yok sayilir.
             nativeComposeMosaicSized(srcs, srcWidths, srcHeights, out, outW, outH, line1, line2);
         } catch (Throwable t) {
             Log.w(TAG, "mozaik hata", t);

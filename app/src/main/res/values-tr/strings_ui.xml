@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Degisiklik (MapControl fork, Eray Burak ÇAKIR, 2026-12): Kamera 360 kayit modu ve kalite kademeleri
+     (On + Arka, Ultra, Ultra+) dizeleri eklendi.
+     Temel: MapControl (c) Berk Pekatik, Apache License 2.0; orijinal telif ve lisans bildirimleri korundu. -->
 <resources>
     <string name="common_on">Açık</string>
     <string name="common_off">Kapalı</string>
@@ -363,10 +366,22 @@
     <string name="camera360_usb_low">Yetersiz alan: en az %1$s boş alan gerekli</string>
     <string name="camera360_cam_signals">Kamera Sinyalleri</string>
     <string name="camera360_settings_title">Kayıt Ayarları</string>
-    <string name="camera360_res_help_high">HD - en yüksek ayrıntı</string>
+    <string name="camera360_res_low">Düşük</string>
+    <string name="camera360_res_mid">Orta</string>
+    <string name="camera360_res_high">Yüksek</string>
+    <string name="camera360_res_ultra">Ultra</string>
+    <string name="camera360_res_ultra_plus">Ultra+</string>
+    <string name="camera360_res_help_high">HD - dengeli yüksek ayrıntı</string>
     <string name="camera360_res_help_mid">Dengeli kalite ve boyut</string>
     <string name="camera360_res_help_low">En küçük dosya boyutu</string>
+    <string name="camera360_res_help_ultra">Yüksek ayrıntı (donanımsal H.264)</string>
+    <string name="camera360_res_help_ultra_plus">En yüksek ayrıntı (1:1 doğal, donanımsal H.264)</string>
     <string name="camera360_resolution">Çözünürlük</string>
+    <string name="camera360_rec_cams">Kayıt kameraları</string>
+    <string name="camera360_rec_cams_four">4 kamera</string>
+    <string name="camera360_rec_cams_front_rear">Ön + Arka</string>
+    <string name="camera360_rec_cams_help">Tek tuval %1$d×%2$d, kamera başına %3$d×%4$d. Araç içi kayda ve tek tuval USB kaydına uygulanır; Ayrı dosyalar kendi kamera seçimini kullanır.</string>
+    <string name="camera360_rec_cams_detail_low">Orta/Düşük görüntü ayrıntısını azaltır.</string>
     <string name="camera360_estimate">≈ %1$s/dk • 1 sa ≈ %2$s</string>
     <string name="camera360_rec_start">Kaydı Başlat</string>
     <string name="camera360_rec_stop">Kaydı Durdur</string>
@@ -466,7 +481,7 @@
     <string name="camera360_cancel">Vazgeç</string>
     <string name="camera360_auto_recording_line">Kaydediyor · %1$s · %2$s</string>
     <string name="camera360_usb_auto">Kontakla otomatik kaydet</string>
-    <string name="camera360_usb_loop_note">Kayıt 3 dakikalık kliplere bölünür. USB doldukça en eski klipler silinir; saklamak istediğiniz klipleri başka yere kopyalayın.</string>
+    <string name="camera360_usb_loop_note">Kayıt 3 dakikalık kliplere bölünür ve USB bellekte %10 boş alan rezervi korunur. USB doldukça en eski klipler silinir; saklamak istediğiniz klipleri başka yere kopyalayın.</string>
     <string name="camera360_usb_auto_note">Kontak açık ve USB takılıyken bu ayarlarla otomatik kaydeder.</string>
     <string name="camera360_turn_cam">Sinyalde göstergede yan kamera</string>
     <string name="camera360_turn_cam_note">Göstergeye yansıtma açıkken sol ya da sağ sinyal verdiğiniz an o taraftaki kamera göstergenin üstünde görünür.</string>

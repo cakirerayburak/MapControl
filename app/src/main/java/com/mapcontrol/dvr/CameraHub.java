@@ -1,3 +1,7 @@
+// Degisiklik (MapControl fork, Eray Burak ÇAKIR, 2026-12): Ultra/Ultra+ dogal cozunurluk
+// dogrulamasi icin geometryKnown takibi, doStart() icinde senkron loadGeometry ve yalnizca
+// STATE_LIVE kameralar uzerinden minVerifiedGeometry eklendi.
+// Temel: MapControl (c) Berk Pekatik, Apache License 2.0; orijinal telif ve lisans bildirimleri korundu.
 package com.mapcontrol.dvr;
 
 import android.os.Handler;
@@ -112,6 +116,8 @@ public final class CameraHub {
     private final AtomicIntegerArray frameWidths = new AtomicIntegerArray(CAM_COUNT);
     private final AtomicIntegerArray frameHeights = new AtomicIntegerArray(CAM_COUNT);
     private final AtomicIntegerArray frameFormats = new AtomicIntegerArray(CAM_COUNT);
+    /** 1: frameWidths/frameHeights gercek HabNative.hubDescriptor ile dogrulandi; 0: yalnizca varsayilan. */
+    private final AtomicIntegerArray geometryKnown = new AtomicIntegerArray(CAM_COUNT);
     private final FrameSlot[] slots = new FrameSlot[CAM_COUNT];
 
     // this ile korunur
@@ -269,6 +275,30 @@ public final class CameraHub {
         return cam >= 0 && cam < CAM_COUNT ? frameHeights.get(cam) : HabNative.FRAME_HEIGHT;
     }
 
+    /** Kameranin dogal boyutu gercek HAB descriptor'indan okundu mu. */
+    public boolean isGeometryVerified(int cam) {
+        return cam >= 0 && cam < CAM_COUNT && geometryKnown.get(cam) == 1;
+    }
+
+    /**
+     * Verilen kamera listesindeki canli (STATE_LIVE) kameralarin dogrulanmis en kucuk dogal
+     * boyutunu {minW, minH} dondurur. Hic canli kamera yoksa veya herhangi bir canli kameranin
+     * geometrisi henuz dogrulanmadiysa null doner (varsayilan 1280x800 tahmin edilmez).
+     */
+    public int[] minVerifiedGeometry(int[] cams) {
+        int[] st = new int[CAM_COUNT];
+        boolean[] known = new boolean[CAM_COUNT];
+        int[] w = new int[CAM_COUNT];
+        int[] h = new int[CAM_COUNT];
+        for (int i = 0; i < CAM_COUNT; i++) {
+            st[i] = states.get(i);
+            known[i] = geometryKnown.get(i) == 1;
+            w[i] = frameWidths.get(i);
+            h[i] = frameHeights.get(i);
+        }
+        return RecMode.computeMinVerifiedGeometry(cams, st, STATE_LIVE, known, w, h);
+    }
+
     public int liveMask() {
         int mask = 0;
         for (int i = 0; i < CAM_COUNT; i++) {
@@ -405,6 +435,11 @@ public final class CameraHub {
             }
             for (int i = 0; i < CAM_COUNT; i++) {
                 boolean active = mask > 0 && (mask & (1 << i)) != 0;
+                if (active) {
+                    loadGeometry(i);
+                } else {
+                    geometryKnown.set(i, 0);
+                }
                 setState(i, active ? STATE_LIVE : STATE_NO_SIGNAL);
                 restartRequested.set(i, 0);
                 final int cam = i;
@@ -448,6 +483,7 @@ public final class CameraHub {
                 s.reading = null;
                 s.seq = 0;
             }
+            geometryKnown.set(i, 0);
             setState(i, STATE_OFF);
         }
         Log.i(TAG, "akislar kapandi");
@@ -491,6 +527,7 @@ public final class CameraHub {
                 setState(cam, STATE_CONNECTING);
                 active = HabNative.hubRestart(cam);
                 if (active) loadGeometry(cam);
+                else geometryKnown.set(cam, 0);
                 setState(cam, active ? STATE_LIVE : STATE_NO_SIGNAL);
                 retryMs = active ? RETRY_MIN_MS
                         : Math.min(Math.max(retryMs * 2, RETRY_MIN_MS), RETRY_MAX_MS);
@@ -563,27 +600,26 @@ public final class CameraHub {
                 Log.w(TAG, "kamera " + cam + " yanit vermiyor (hata=" + errors + "), yeniden aciliyor");
                 active = false;
                 retryMs = 500;
+                geometryKnown.set(cam, 0);
                 setState(cam, STATE_NO_SIGNAL);
             }
         }
     }
 
-    /** Acilan kameranin native geometrisini alir (CPU kopya tamponlari buna gore ayrilir). */
+    /** Acilan kameranin native geometrisini alir (CPU kopya tamponlari ve Ultra dogrulamasi buna gore). */
     private void loadGeometry(int cam) {
         int[] d = HabNative.hubDescriptor(cam);
-        int w = HabNative.FRAME_WIDTH;
-        int h = HabNative.FRAME_HEIGHT;
-        if (d != null && d.length > HabNative.DESC_HEIGHT
-                && d[HabNative.DESC_WIDTH] > 0 && d[HabNative.DESC_HEIGHT] > 0) {
-            w = d[HabNative.DESC_WIDTH];
-            h = d[HabNative.DESC_HEIGHT];
-        }
+        boolean verified = d != null && d.length > HabNative.DESC_HEIGHT
+                && d[HabNative.DESC_WIDTH] > 0 && d[HabNative.DESC_HEIGHT] > 0;
+        int w = verified ? d[HabNative.DESC_WIDTH] : HabNative.FRAME_WIDTH;
+        int h = verified ? d[HabNative.DESC_HEIGHT] : HabNative.FRAME_HEIGHT;
         frameFormats.set(cam, d != null && d.length > HabNative.DESC_FORMAT
                 ? d[HabNative.DESC_FORMAT] : 0);
         int oldW = frameWidths.getAndSet(cam, w);
         int oldH = frameHeights.getAndSet(cam, h);
+        geometryKnown.set(cam, verified ? 1 : 0);
         if (oldW != w || oldH != h) {
-            Log.i(TAG, "kamera " + cam + " geometri " + w + "x" + h);
+            Log.i(TAG, "kamera " + cam + " geometri " + w + "x" + h + (verified ? " (dogrulandi)" : " (varsayilan)"));
         }
     }
 

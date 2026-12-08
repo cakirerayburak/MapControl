@@ -1,3 +1,7 @@
+// Degisiklik (MapControl fork, Eray Burak ÇAKIR, 2026-12): Tek tuval kayit modu, Ultra/Ultra+
+// profil/kalite erisimi, USB %10 bos alan rezervi + histerezisli silme ve ana thread'deki USB
+// I/O cagrilarinin mevcut usbProbe/io thread'lerine tasinmasi eklendi.
+// Temel: MapControl (c) Berk Pekatik, Apache License 2.0; orijinal telif ve lisans bildirimleri korundu.
 package com.mapcontrol.dvr;
 
 import android.content.BroadcastReceiver;
@@ -37,6 +41,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 
 /**
@@ -62,10 +67,6 @@ public final class DvrController {
 
     public enum Source { NONE, MANUAL_USB, AUTO_USB, AUTO_INTERNAL }
 
-    /** Arac ici kayit boyutu: tek mozaik dosya (s_), tek encoder. */
-    private static final int INTERNAL_WIDTH = 960;
-    private static final int INTERNAL_HEIGHT = 600;
-
     public enum AutoStatus {
         OFF, WAITING_IGNITION, STARTING, RECORDING, SUSPENDED,
         NO_CAMERA, NOT_WRITABLE, LOW_SPACE, NO_USB, USB_FULL, ERROR
@@ -75,6 +76,8 @@ public final class DvrController {
     public static final String USB_EXPORT_DIR_NAME = "Klipler";
     /** Arac ici kayitta her zaman bos birakilacak alan. */
     public static final long RESERVE_BYTES = 2_000_000_000L;
+    /** Harici USB bellekte her zaman bos birakilacak alan orani (%10). */
+    public static final int USB_RESERVE_PERCENT = 10;
     public static final long SEGMENT_MS = 3 * 60_000L;
     public static final long MIN_USB_FIT_MINUTES = 10;
     /** Rezervin ustunde kayda baslamak icin gereken en az sure. */
@@ -91,6 +94,8 @@ public final class DvrController {
     private static final String KEY_RES_INDEX = "resIndex";
     /** USB kayit duzeni: false tek tuval (mozaik), true secili kameralar ayri dosyalarda. */
     private static final String KEY_USB_SEPARATE = "usbSeparate";
+    /** Tek tuval kayit modu: RecMode enum adi ("FOUR_CAMERAS" / "FRONT_REAR"). */
+    private static final String KEY_REC_MODE = "recMode";
     /** Ayri USB kaydinda kameralar: bit i = kamera i (0=On,1=Sag,2=Sol,3=Arka). */
     private static final String KEY_USB_CAM_MASK = "usbCamMask";
     /** Kayit kodlama yolu CPU'ya zorlu (varsayilan GPU yuzey yolu, kurulamazsa zaten CPU'ya duser). */
@@ -147,7 +152,7 @@ public final class DvrController {
         public int clipCount;
         public long oldestClipMs;
         /** Hesaplandigi andaki kayit modunun dakikalik boyutu. */
-        public long bytesPerMinute = internalBytesPerMinute();
+        public long bytesPerMinute = internalBytesPerMinute(RecMode.FOUR_CAMERAS);
 
         /** Klipler icin kullanilabilecek toplam alan: bos + mevcut klipler - rezerv. */
         public long recordBudgetBytes() {
@@ -158,6 +163,69 @@ public final class DvrController {
         public long capacityMinutes() {
             return bytesPerMinute > 0 ? recordBudgetBytes() / bytesPerMinute : 0;
         }
+    }
+
+    /** Harici USB bellek depolama ozeti (usbProbe + dvr-io thread'inde hesaplanir). */
+    public static final class UsbStorageInfo {
+        public final File usbRoot;
+        public final long totalBytes;
+        public final long freeBytes;
+        public final long reclaimableBytes;
+        public final long reserveBytes;
+        public final long usableBytes;
+
+        public UsbStorageInfo(File usbRoot, long totalBytes, long freeBytes, long reclaimableBytes) {
+            this.usbRoot = usbRoot;
+            this.totalBytes = totalBytes;
+            this.freeBytes = freeBytes;
+            this.reclaimableBytes = Math.max(0L, reclaimableBytes);
+            this.reserveBytes = usbReserveBytes(totalBytes);
+            this.usableBytes = usbUsableBytes(totalBytes, freeBytes, this.reclaimableBytes);
+        }
+    }
+
+    /** Harici USB bellekte %10 bos alan rezervi (bayt). */
+    public static long usbReserveBytes(long totalBytes) {
+        return totalBytes > 0 ? totalBytes / USB_RESERVE_PERCENT : 0L;
+    }
+
+    /** USB bellekte %10 rezerv ustunde kayit icin kullanilabilir alan (bos + geri kazanilabilir - rezerv). */
+    public static long usbUsableBytes(long totalBytes, long freeBytes, long reclaimableBytes) {
+        if (totalBytes <= 0 || freeBytes < 0) return 0L;
+        long reclaim = Math.max(0L, reclaimableBytes);
+        return Math.max(0L, freeBytes + reclaim - usbReserveBytes(totalBytes));
+    }
+
+    /** USB kaydini guvenle durdurma esigi: %10 rezerv + 2 dk tampon. */
+    public static long usbStopThresholdBytes(long totalBytes, long bytesPerMinute) {
+        long bpm = Math.max(0L, bytesPerMinute);
+        return usbReserveBytes(totalBytes) + (HEADROOM_MINUTES * bpm) / 2L;
+    }
+
+    /** USB dongusel silmeyi tetikleme esigi: %10 rezerv + 4 dk tampon. */
+    public static long usbDeleteTriggerBytes(long totalBytes, long bytesPerMinute) {
+        long bpm = Math.max(0L, bytesPerMinute);
+        return usbReserveBytes(totalBytes) + HEADROOM_MINUTES * bpm;
+    }
+
+    /** USB dongusel silmede hedef bos alan (histerezis): tetik + 1 dk (= rezerv + 5 dk). */
+    public static long usbDeleteTargetBytes(long totalBytes, long bytesPerMinute) {
+        long bpm = Math.max(0L, bytesPerMinute);
+        return usbDeleteTriggerBytes(totalBytes, bpm) + bpm;
+    }
+
+    /** USB kaydini baslatmak icin gereken minimum bos alan: %10 rezerv + 10 dk. */
+    public static long usbStartRequiredBytes(long totalBytes, long bytesPerMinute) {
+        long bpm = Math.max(0L, bytesPerMinute);
+        return usbReserveBytes(totalBytes) + MIN_USB_FIT_MINUTES * bpm;
+    }
+
+    /** Silmeye baslamadan once USB bellegin %10 rezerv + 10 dk karsilayip karsilayamayacagi. */
+    public static boolean usbCanFitStart(long totalBytes, long freeBytes, long reclaimableBytes,
+                                         long bytesPerMinute) {
+        if (totalBytes <= 0 || freeBytes < 0 || bytesPerMinute <= 0) return false;
+        return usbUsableBytes(totalBytes, freeBytes, reclaimableBytes)
+                >= MIN_USB_FIT_MINUTES * bytesPerMinute;
     }
 
     private static volatile DvrController instance;
@@ -204,6 +272,11 @@ public final class DvrController {
     private int powerMode = -1;
     private boolean suspended;
     private boolean starting;
+    private boolean usbStartProbing;
+    private final AtomicBoolean usbEnforceInFlight = new AtomicBoolean();
+    /** Otomatik USB kaydi icin oturum-ici kademe dusumu (ham KEY_RES_INDEX ezilmez); -1 = sinir yok. */
+    private int autoUsbStepDownRes = -1;
+    private int activeAutoUsbRes = RecMode.RES_HIGH;
     private long retryAfterMs;
     /** Bu zamandan once otomatik kayit baslatilmaz (kirli cikis / acil durdurma sonrasi). */
     private long holdUntilMs;
@@ -289,13 +362,21 @@ public final class DvrController {
     private void onVolumeLeaving(Uri volume) {
         String path = volume != null ? volume.getPath() : null;
         if (path == null || !recorder.isRecording()) return;
-        for (File file : recorder.getOutFiles()) {
-            if (file.getPath().startsWith(path + "/")) {
-                Log.i(TAG, "USB ayriliyor, kayit durduruluyor: " + path);
-                holdUntil(VOLUME_STOP_HOLD_MS);
-                stopRecording(false);
-                return;
+        String prefix = path.endsWith("/") ? path : path + "/";
+        File dir = recorder.getOutDir();
+        boolean match = dir != null && (dir.getPath().equals(path) || dir.getPath().startsWith(prefix));
+        if (!match) {
+            for (File file : recorder.getOutFiles()) {
+                if (file.getPath().startsWith(prefix)) {
+                    match = true;
+                    break;
+                }
             }
+        }
+        if (match) {
+            Log.i(TAG, "USB ayriliyor, kayit durduruluyor: " + path);
+            holdUntil(VOLUME_STOP_HOLD_MS);
+            stopRecording(false);
         }
     }
 
@@ -464,8 +545,69 @@ public final class DvrController {
         return true;
     }
 
+    /** Kayitli ham kalite tercihi (0..4); gecersiz deger Yuksek'e (0) doner. */
+    public int getRawUsbResIndex() {
+        int raw = prefs.getInt(KEY_RES_INDEX, RecMode.RES_HIGH);
+        return (raw < 0 || raw > RecMode.MAX_RES_INDEX) ? RecMode.RES_HIGH : raw;
+    }
+
+    /** Secili moda gore etkin kalite indeksi (ham tercihi ezmeden tahribatsiz esler). */
     public int getUsbResIndex() {
-        return Math.max(0, Math.min(CameraRecorder.RESOLUTIONS.length - 1, prefs.getInt(KEY_RES_INDEX, 0)));
+        return RecMode.effectiveResIndex(getRecMode(), isUsbSeparate(), getRawUsbResIndex());
+    }
+
+    /** USB kayit kalitesini yazar; kayit surerken ya da baslatma beklerken reddedilir. */
+    public boolean setUsbResIndex(int resIndex) {
+        if (resIndex < 0 || resIndex > RecMode.MAX_RES_INDEX
+                || !RecMode.changeAllowed(recorder.isBusy(), starting)) {
+            return false;
+        }
+        prefs.edit().putInt(KEY_RES_INDEX, resIndex).apply();
+        autoUsbStepDownRes = -1;
+        notifyState();
+        return true;
+    }
+
+    /** Aktif moda gore kullanilabilir USB kayit profilleri (dusukten yuksege). */
+    public RecMode.Profile[] usbProfiles() {
+        return RecMode.usbProfiles(getRecMode(), isUsbSeparate());
+    }
+
+    /** Tek tuval kayit modu (4 kamera / On + Arka); kayitli deger yoksa FOUR_CAMERAS. */
+    public RecMode getRecMode() {
+        return RecMode.fromName(prefs.getString(KEY_REC_MODE, null));
+    }
+
+    /**
+     * Tek tuval kayit modunu yazar. Kayit surerken ya da baslatma beklerken reddedilir (false);
+     * sonraki kayitta gecerli olur.
+     */
+    public boolean setRecMode(RecMode mode) {
+        if (mode == null || !RecMode.changeAllowed(recorder.isBusy(), starting)) {
+            return false;
+        }
+        prefs.edit().putString(KEY_REC_MODE, mode.name()).apply();
+        autoUsbStepDownRes = -1;
+        notifyState();
+        return true;
+    }
+
+    /** Verilen kalite indeksi icin USB kayit kare boyutu: ayri dosyalarda her kamera tam kare; tek tuvalde modun boyutu. */
+    public int[] usbRecordSize(int resIndex) {
+        if (isUsbSeparate()) {
+            return RecMode.separateResolution(resIndex);
+        }
+        return getRecMode().resolution(resIndex);
+    }
+
+    /** USB kayit kare boyutu (secili kalite): ayri dosyalarda her kamera tam kare; tek tuvalde modun boyutu. */
+    public int[] usbRecordSize() {
+        return usbRecordSize(getUsbResIndex());
+    }
+
+    /** Arac ici kayit kare boyutu (moda gore). */
+    public int[] internalRecordSize() {
+        return getRecMode().internalResolution();
     }
 
     // ---------- Gelismis kayit ayarlari ----------
@@ -476,6 +618,7 @@ public final class DvrController {
 
     public void setUsbSeparate(boolean separate) {
         prefs.edit().putBoolean(KEY_USB_SEPARATE, separate).apply();
+        autoUsbStepDownRes = -1;
         notifyState();
     }
 
@@ -577,11 +720,12 @@ public final class DvrController {
     }
 
     public long autoBytesPerMinute() {
-        return internalBytesPerMinute();
+        return internalBytesPerMinute(getRecMode());
     }
 
-    private static long internalBytesPerMinute() {
-        return CameraRecorder.bytesPerMinute(INTERNAL_WIDTH, INTERNAL_HEIGHT, false);
+    private static long internalBytesPerMinute(RecMode mode) {
+        int[] wh = mode.internalResolution();
+        return CameraRecorder.bytesPerMinute(wh[0], wh[1], false);
     }
 
     // ---------- Elle kayit ----------
@@ -619,7 +763,7 @@ public final class DvrController {
             main.post(() -> done.accept(ManualStart.BUSY));
             return;
         }
-        final int[] wh = CameraRecorder.RESOLUTIONS[getUsbResIndex()];
+        final int[] wh = usbRecordSize();
         usbProbe.execute(() -> {
             final File usb = findUsbRoot(app);
             if (usb == null) {
@@ -632,8 +776,16 @@ public final class DvrController {
                     main.post(() -> done.accept(ManualStart.NOT_WRITABLE));
                     return;
                 }
-                long need = MIN_USB_FIT_MINUTES * CameraRecorder.bytesPerMinute(wh[0], wh[1], usbStreamCount());
-                if (DvrClipStore.freeUpTo(dir, need, null, true) < need) {
+                long bpm = CameraRecorder.bytesPerMinute(wh[0], wh[1], usbStreamCount());
+                long total = DvrClipStore.totalSpaceBytes(dir);
+                long freeNow = DvrClipStore.freeBytes(dir);
+                long reclaim = DvrClipStore.reclaimableBytes(dir, null);
+                if (!usbCanFitStart(total, freeNow, reclaim, bpm)) {
+                    main.post(() -> done.accept(ManualStart.USB_FULL));
+                    return;
+                }
+                long need = usbStartRequiredBytes(total, bpm);
+                if (DvrClipStore.freeUpTo(dir, need, need, null, true) < need) {
                     main.post(() -> done.accept(ManualStart.USB_FULL));
                     return;
                 }
@@ -786,7 +938,7 @@ public final class DvrController {
             } else if (source == Source.MANUAL_USB) {
                 enforceUsbSpace();
             }
-        } else if (!starting && ignition && !suspended && cameraSupported
+        } else if (!starting && !usbStartProbing && ignition && !suspended && cameraSupported
                 && SystemClock.elapsedRealtime() >= retryAfterMs
                 && SystemClock.elapsedRealtime() >= holdUntilMs) {
             if (isAutoInternalEnabled()) {
@@ -831,6 +983,7 @@ public final class DvrController {
     private void tryStartInternal() {
         starting = true;
         updateAutoStatus();
+        final int[] wh = internalRecordSize();
         io.execute(() -> {
             boolean writable = DvrClipStore.ensureWritable(internalDir);
             if (!writable) {
@@ -845,35 +998,82 @@ public final class DvrController {
                 main.post(() -> setFailure(AutoStatus.LOW_SPACE, null));
                 return;
             }
-            main.post(() -> startWhenCamerasReady(Source.AUTO_INTERNAL, internalDir,
-                    INTERNAL_WIDTH, INTERNAL_HEIGHT));
+            main.post(() -> startWhenCamerasReady(Source.AUTO_INTERNAL, internalDir, wh[0], wh[1]));
         });
     }
 
     private void tryStartUsb() {
-        File usb = findUsbRoot(app);
-        if (usb == null) {
-            autoStatus = AutoStatus.NO_USB;
-            notifyState();
-            return;
-        }
-        int[] wh = CameraRecorder.RESOLUTIONS[getUsbResIndex()];
-        File dir = new File(usb, USB_DIR_NAME);
-        starting = true;
-        updateAutoStatus();
-        io.execute(() -> {
-            if (!DvrClipStore.ensureWritable(dir)) {
-                main.post(() -> setFailure(AutoStatus.NOT_WRITABLE, dir.getAbsolutePath()));
-                return;
-            }
-            // Yer yoksa once en eski id'li klipler silinir.
-            long need = MIN_USB_FIT_MINUTES * CameraRecorder.bytesPerMinute(wh[0], wh[1], usbStreamCount());
-            long free = DvrClipStore.freeUpTo(dir, need, null, true);
-            if (free < need) {
-                main.post(() -> setFailure(AutoStatus.USB_FULL, null));
-                return;
-            }
-            main.post(() -> startWhenCamerasReady(Source.AUTO_USB, dir, wh[0], wh[1]));
+        if (usbStartProbing) return;
+        usbStartProbing = true;
+        usbProbe.execute(() -> {
+            final File usb = findUsbRoot(app);
+            main.post(() -> {
+                usbStartProbing = false;
+                if (starting || recorder.isBusy() || !isIgnitionOn() || suspended
+                        || !isAutoUsbEnabled()
+                        || SystemClock.elapsedRealtime() < retryAfterMs
+                        || SystemClock.elapsedRealtime() < holdUntilMs) {
+                    return;
+                }
+                if (usb == null) {
+                    autoStatus = AutoStatus.NO_USB;
+                    notifyState();
+                    return;
+                }
+                final RecMode mode = getRecMode();
+                final boolean separate = isUsbSeparate();
+                final boolean cpu = isCpuRender();
+                final int desiredRes = autoUsbStepDownRes >= 0
+                        ? RecMode.effectiveResIndex(mode, separate, autoUsbStepDownRes)
+                        : getUsbResIndex();
+                final int streams = usbStreamCount();
+                final File dir = new File(usb, USB_DIR_NAME);
+                starting = true;
+                updateAutoStatus();
+                io.execute(() -> {
+                    if (!DvrClipStore.ensureWritable(dir)) {
+                        main.post(() -> setFailure(AutoStatus.NOT_WRITABLE, dir.getAbsolutePath()));
+                        return;
+                    }
+                    // Otomatik USB kaydi: HW encoder/CPU engelinde ham tercihi ezmeden 4->3->0 adim duser.
+                    int resolvedRes = RecMode.resolveAutoUsbResIndex(mode, separate, desiredRes, cpu,
+                            false, 0, 0,
+                            (w, h, br) -> HardwareEncoderProbe.supportsHardwareAvc(w, h, CameraRecorder.FPS, br));
+                    if (!separate && resolvedRes == RecMode.RES_ULTRA_PLUS) {
+                        // Geometri adim dusumu ana thread'de olursa MediaCodecList taramasi yapmasin diye onbellekle.
+                        int[] uWh = mode.resolution(RecMode.RES_ULTRA);
+                        HardwareEncoderProbe.supportsHardwareAvc(
+                                uWh[0], uWh[1], CameraRecorder.FPS, CameraRecorder.bitrateFor(uWh[0], uWh[1]));
+                    }
+                    if (resolvedRes != desiredRes) {
+                        Log.w(TAG, "otomatik USB kaydi kademe dustu: " + desiredRes + " -> " + resolvedRes);
+                        com.mapcontrol.util.DiagJournal.event("kamera",
+                                "auto_usb kademe dusumu " + desiredRes + " -> " + resolvedRes + " (encoder/cpu)");
+                    }
+                    int[] wh = separate ? RecMode.separateResolution(resolvedRes) : mode.resolution(resolvedRes);
+                    // Once kapasite kontrolu (umutsuz USB'de eski klipleri silmeden reddet), sonra gerekirse sil.
+                    long bpm = CameraRecorder.bytesPerMinute(wh[0], wh[1], streams);
+                    long total = DvrClipStore.totalSpaceBytes(dir);
+                    long freeNow = DvrClipStore.freeBytes(dir);
+                    long reclaim = DvrClipStore.reclaimableBytes(dir, null);
+                    if (!usbCanFitStart(total, freeNow, reclaim, bpm)) {
+                        main.post(() -> setFailure(AutoStatus.USB_FULL, null));
+                        return;
+                    }
+                    long need = usbStartRequiredBytes(total, bpm);
+                    long free = DvrClipStore.freeUpTo(dir, need, need, null, true);
+                    if (free < need) {
+                        main.post(() -> setFailure(AutoStatus.USB_FULL, null));
+                        return;
+                    }
+                    final int finalRes = resolvedRes;
+                    final int[] finalWh = wh;
+                    main.post(() -> {
+                        activeAutoUsbRes = finalRes;
+                        startWhenCamerasReady(Source.AUTO_USB, dir, finalWh[0], finalWh[1]);
+                    });
+                });
+            });
         });
     }
 
@@ -894,7 +1094,29 @@ public final class DvrController {
                 setFailure(AutoStatus.NO_CAMERA, null);
                 return;
             }
-            startRecorder(src, dir, w, h);
+            int recW = w;
+            int recH = h;
+            if (src == Source.AUTO_USB && !isUsbSeparate() && RecMode.isUltra(activeAutoUsbRes)) {
+                RecMode mode = getRecMode();
+                int[] minGeo = hub.minVerifiedGeometry(mode.cams());
+                int minW = minGeo != null ? minGeo[0] : 0;
+                int minH = minGeo != null ? minGeo[1] : 0;
+                int checked = RecMode.resolveAutoUsbResIndex(mode, false, activeAutoUsbRes, isCpuRender(),
+                        true, minW, minH,
+                        (pw, ph, pbr) -> HardwareEncoderProbe.supportsHardwareAvc(pw, ph, CameraRecorder.FPS, pbr));
+                if (checked != activeAutoUsbRes) {
+                    Log.w(TAG, "otomatik USB kaydi geometri nedeniyle kademe dustu: "
+                            + activeAutoUsbRes + " -> " + checked);
+                    com.mapcontrol.util.DiagJournal.event("kamera",
+                            "auto_usb kademe dusumu " + activeAutoUsbRes + " -> " + checked + " (geometri)");
+                    activeAutoUsbRes = checked;
+                    autoUsbStepDownRes = checked;
+                    int[] wh2 = mode.resolution(checked);
+                    recW = wh2[0];
+                    recH = wh2[1];
+                }
+            }
+            startRecorder(src, dir, recW, recH);
             hub.release(HUB_TAG_PROBE);
         });
     }
@@ -905,34 +1127,49 @@ public final class DvrController {
         lastError = null;
         // Arac ici kayit her zaman tek tuval (alan); USB kaydi Gelismis ayarlardaki duzenle.
         int[] cams = src == Source.AUTO_INTERNAL ? null : usbRecordCams();
+        RecMode mode = getRecMode();
         boolean cpu = isCpuRender();
-        recorder.start(dir, new RecorderCallbacks(src), w, h, cams, SEGMENT_MS, true, cpu);
+        recorder.start(dir, new RecorderCallbacks(src), w, h, cams, SEGMENT_MS, true, cpu, mode);
         Log.i(TAG, "kayit istendi: " + src + " -> " + dir + " " + w + "x" + h + " "
-                + (cams == null ? "mozaik" : "ayri " + java.util.Arrays.toString(cams)) + (cpu ? " CPU" : ""));
+                + (cams == null ? "mozaik " + mode : "ayri " + java.util.Arrays.toString(cams)) + (cpu ? " CPU" : ""));
     }
 
     /**
-     * USB kaydinda (elle/otomatik) bir klip + 1 dk kadar bos alan tutar; gerekirse en eski
-     * id'li klipleri siler. Silinecek klip kalmadiysa kaydi durdurur.
+     * USB kaydinda (elle/otomatik) %10 rezerv + 4 dk tetik / 5 dk hedef (histerezis) ile yer acar;
+     * silinecek klip kalmadiysa (%10 rezerv + 2 dk alti) kaydi durdurur. Ana thread'de I/O yapmaz.
      */
     private void enforceUsbSpace() {
-        File usb = findUsbRoot(app);
-        if (usb == null) {
-            return; // MEDIA_EJECT kaydi zaten durdurur
+        final File dir = recorder.getOutDir();
+        if (dir == null) {
+            return;
         }
-        final File dir = new File(usb, USB_DIR_NAME);
-        final long headroom = HEADROOM_MINUTES * recorder.currentBytesPerMinute();
-        final Set<String> active = activeBases();
+        if (!usbEnforceInFlight.compareAndSet(false, true)) {
+            return;
+        }
+        final long bpm = recorder.currentBytesPerMinute();
         final Source src = source;
         io.execute(() -> {
-            long free = DvrClipStore.freeUpTo(dir, headroom, active, true);
-            if (free >= 0 && free < headroom / 2) {
-                main.post(() -> {
-                    if (source != src || !isRecordingUsb()) return;
-                    Log.w(TAG, "USB doldu ve silinecek klip yok, kayit durduruluyor: " + src);
-                    stopRecording(false);
-                    if (src == Source.AUTO_USB) setFailure(AutoStatus.USB_FULL, null);
-                });
+            try {
+                long total = DvrClipStore.totalSpaceBytes(dir);
+                long freeNow = DvrClipStore.freeBytes(dir);
+                if (total <= 0 || freeNow < 0) {
+                    return; // StatFs hatasi / USB ayrildi (MEDIA_EJECT durdurur)
+                }
+                Set<String> active = activeBases();
+                long trigger = usbDeleteTriggerBytes(total, bpm);
+                long target = usbDeleteTargetBytes(total, bpm);
+                long stop = usbStopThresholdBytes(total, bpm);
+                long free = DvrClipStore.freeUpTo(dir, trigger, target, active, true);
+                if (free >= 0 && free < stop) {
+                    main.post(() -> {
+                        if (source != src || !isRecordingUsb()) return;
+                        Log.w(TAG, "USB %10 rezerv korunamiyor ve silinecek klip yok, kayit durduruluyor: " + src);
+                        stopRecording(false);
+                        if (src == Source.AUTO_USB) setFailure(AutoStatus.USB_FULL, null);
+                    });
+                }
+            } finally {
+                usbEnforceInFlight.set(false);
             }
         });
     }
@@ -1104,6 +1341,27 @@ public final class DvrController {
         });
     }
 
+    /**
+     * Harici USB bellegin kokunu, toplam/bos/geri kazanilabilir alanini arka planda olcer;
+     * ana thread'i bloklamaz. USB yoksa callback null ile cagrilir.
+     */
+    public void probeUsbStorageAsync(java.util.function.Consumer<UsbStorageInfo> callback) {
+        usbProbe.execute(() -> {
+            final File root = findUsbRoot(app);
+            if (root == null) {
+                main.post(() -> callback.accept(null));
+                return;
+            }
+            io.execute(() -> {
+                long total = DvrClipStore.totalSpaceBytes(root);
+                long free = DvrClipStore.freeBytes(root);
+                long reclaim = DvrClipStore.reclaimableBytes(new File(root, USB_DIR_NAME), activeBases());
+                UsbStorageInfo info = new UsbStorageInfo(root, total, free, reclaim);
+                main.post(() -> callback.accept(info));
+            });
+        });
+    }
+
     public static File findUsbRoot(Context context) {
         try {
             StorageManager sm = (StorageManager) context.getSystemService(Context.STORAGE_SERVICE);
@@ -1245,6 +1503,26 @@ public final class DvrController {
                 setRecordingActiveFlag(false);
             }
             setRecordingService(false);
+            if (src == Source.AUTO_USB && !isUsbSeparate() && RecMode.isUltra(activeAutoUsbRes)) {
+                int nextRes = RecMode.stepDownResIndex(getRecMode(), false, activeAutoUsbRes);
+                if (nextRes >= 0) {
+                    Log.w(TAG, "otomatik USB Ultra hatasi, bir alt kademe denenecek: "
+                            + activeAutoUsbRes + " -> " + nextRes + " (" + message + ")");
+                    com.mapcontrol.util.DiagJournal.event("kamera",
+                            "auto_usb kademe dusumu " + activeAutoUsbRes + " -> " + nextRes + " (hata)");
+                    autoUsbStepDownRes = nextRes;
+                    activeAutoUsbRes = nextRes;
+                    retryAfterMs = SystemClock.elapsedRealtime() + 2_000L;
+                    updateAutoStatus();
+                    for (Listener l : listeners) l.onError(src, message);
+                    refreshStorageAsync();
+                    notifyState();
+                    main.postDelayed(() -> {
+                        if (ticking) tick();
+                    }, 2_100L);
+                    return;
+                }
+            }
             if (src == Source.AUTO_INTERNAL || src == Source.AUTO_USB) {
                 setFailure(AutoStatus.ERROR, message);
             }

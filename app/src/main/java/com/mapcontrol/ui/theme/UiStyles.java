@@ -1,3 +1,7 @@
+// Degisiklik (MapControl fork, Eray Burak ÇAKIR, 2026-12): addSegmentedControl 2..5 secenek
+// destekleyecek sekilde genisletildi (Pro Max isiyle birlikte sinir 2..6); useTwoRows esit satir
+// yuksekligi ve 2 satirli etiketler (autoSize cakismasi olmadan, tek satira indirilmeden) duzeltildi.
+// Temel: MapControl (c) Berk Pekatik, Apache License 2.0; orijinal telif ve lisans bildirimleri korundu.
 package com.mapcontrol.ui.theme;
 
 import android.content.Context;
@@ -689,7 +693,9 @@ public final class UiStyles {
                                 ((LinearLayout.LayoutParams) rb.getLayoutParams()).setMarginEnd(rbGap);
                             }
                             View label = card.getChildAt(1);
-                            if (label instanceof TextView) {
+                            // Iki satirli etiketler (kamera kalitesi: kademe + cozunurluk) tek satira indirilmez.
+                            if (label instanceof TextView
+                                    && ((TextView) label).getText().toString().indexOf('\n') < 0) {
                                 TextView tv = (TextView) label;
                                 androidx.core.widget.TextViewCompat.setAutoSizeTextTypeWithDefaults(
                                         tv, androidx.core.widget.TextViewCompat.AUTO_SIZE_TEXT_TYPE_NONE);
@@ -703,7 +709,7 @@ public final class UiStyles {
                             }
                         }
                     }
-                    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+                    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f);
                     if (i > start) lp.setMarginStart(gap);
                     row.addView(segs[i], lp);
                 }
@@ -735,7 +741,7 @@ public final class UiStyles {
     }
 
     /**
-     * Segment control with 2..4 options (same look as {@link #addTernarySegmentedControl}); {@code modeIds} order must
+     * Segment control with 2..6 options (same look as {@link #addTernarySegmentedControl}); {@code modeIds} order must
      * match {@code labels} / {@code helps}.
      */
     public static TernarySegmentHandle addSegmentedControl(Context context, LinearLayout parent,
@@ -800,12 +806,17 @@ public final class UiStyles {
             tv.setText(labels[i]);
             setTextSize(tv, R.dimen.text_size_normal);
             tv.setGravity(Gravity.CENTER_VERTICAL);
-            if (dense) {
+            boolean multiline = labels[i] != null && labels[i].indexOf('\n') >= 0;
+            if (dense && !multiline) {
                 tv.setMaxLines(1);
                 int maxPx = Math.round(tv.getTextSize());
                 androidx.core.widget.TextViewCompat.setAutoSizeTextTypeUniformWithConfiguration(
                         tv, Math.min(maxPx, Math.round(12f * context.getResources().getDisplayMetrics().scaledDensity)),
                         maxPx, 1, android.util.TypedValue.COMPLEX_UNIT_PX);
+                card.addView(tv, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+            } else if (dense) {
+                tv.setMaxLines(2);
+                setTextSize(tv, R.dimen.text_size_small);
                 card.addView(tv, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
             } else {
                 tv.setMaxLines(2);

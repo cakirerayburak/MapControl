@@ -1,3 +1,7 @@
+// Degisiklik (MapControl fork, Eray Burak ÇAKIR, 2026-12): freeUpTo icin iki esikli (tetik/hedef)
+// histerezis testleri eklendi; diger testler degismedi.
+// Temel: MapControl (c) Berk Pekatik, Apache License 2.0; orijinal telif ve lisans bildirimleri korundu.
+// Bu dosya Apache License 2.0 kosullarina uygun olarak dagitilir; tam metin kok dizindeki LICENSE dosyasidir.
 package com.mapcontrol.dvr;
 
 import static org.junit.Assert.assertEquals;
@@ -113,5 +117,43 @@ public class DvrClipStoreTest {
                 java.util.Arrays.asList(dir, new File(dir, "Klipler")), active);
         assertEquals("2026-01-02_10-00-00_id_2", clips.get(0).base);
         assertEquals(4, clips.size());
+    }
+
+    @Test
+    public void hysteresisDoesNothingAtOrAboveTriggerAndDeletesUntilTarget() throws IOException {
+        File dir = usbDir();
+        // id_1=10B, id_2=20B, id_3=30B; id'siz=100B, notlar.txt=5B, Klipler/id_9=50B korunmali.
+        long[] free = {100};
+        // Bos alan tetik esiginin (100) ustunde/esit -> hicbir sey silinmez
+        long afterNoOp = DvrClipStore.freeUpTo(dir, 100, 125, null, true, () -> free[0]);
+        assertEquals(100, afterNoOp);
+        assertEquals(60, DvrClipStore.reclaimableBytes(dir, null));
+
+        // Bos alan 99'a duser (< tetik 100): hedef 125'e kadar yalnizca id_1 (10) ve id_2 (20) silinir
+        // (99 -> 109 -> 129 >= 125; id_3 korunur)
+        long[] remainingFree = {99};
+        long after = DvrClipStore.freeUpTo(dir, 100, 125, null, true, () -> {
+            long usedId = DvrClipStore.reclaimableBytes(dir, null);
+            return remainingFree[0] + (60 - usedId);
+        });
+        assertEquals(129, after);
+        assertEquals(30, DvrClipStore.reclaimableBytes(dir, null)); // id_3 hayatta
+        // Id'siz klip, yabanci dosya ve Klipler/ alt klasoru dokunulmamis olmali
+        assertEquals(true, new File(dir, "s_2026-01-01_10-00-00.mp4").exists());
+        assertEquals(true, new File(dir, "notlar.txt").exists());
+        assertEquals(true, new File(new File(dir, "Klipler"), "s_2025-12-31_10-00-00_id_9.mp4").exists());
+    }
+
+    @Test
+    public void hysteresisRespectsActiveExcludeAndStopsOnNegativeStatFs() throws IOException {
+        File dir = usbDir();
+        Set<String> active = Collections.singleton("2026-01-02_09-57-00_id_1");
+        int[] calls = {0};
+        // Ilk okuma 50 (< 100), id_2 silinince StatFs hata (-1) doner -> dongu hemen durur, id_3 silinmez
+        long res = DvrClipStore.freeUpTo(dir, 100, 200, active, true, () -> calls[0]++ == 0 ? 50L : -1L);
+        assertEquals(-1L, res);
+        assertEquals(true, new File(dir, "s_2026-01-02_09-57-00_id_1.mp4").exists());
+        assertEquals(false, new File(dir, "s_2026-01-02_10-00-00_id_2.mp4").exists());
+        assertEquals(true, new File(dir, "s_2026-01-02_10-03-00_id_3.mp4").exists());
     }
 }

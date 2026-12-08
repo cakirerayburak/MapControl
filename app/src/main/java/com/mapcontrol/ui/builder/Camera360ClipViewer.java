@@ -1,3 +1,7 @@
+// Degisiklik (MapControl fork, Eray Burak ÇAKIR, 2026-12): Tek dosya kliplerde mozaik satir sayisi
+// video boyutundan cikarilir (mosaicRows); On+Arka (tek sira) klipler 32:10 oynatilir, dokunma
+// haritasi ve tek kamera odagi satir sayisina uyar; eski 16:10 klipler aynen oynatilir.
+// Temel: MapControl (c) Berk Pekatik, Apache License 2.0; orijinal telif ve lisans bildirimleri korundu.
 package com.mapcontrol.ui.builder;
 
 import android.app.AlertDialog;
@@ -72,6 +76,15 @@ final class Camera360ClipViewer {
     /** Bu yukseklikten (dp) kisa ekranlarda video icin dikey yer kazanan sikistirilmis duzen. */
     private static final int COMPACT_HEIGHT_DP = 820;
 
+    /**
+     * Tek dosya (mozaik) klipte satir sayisi: en en az 3x yukseklikse tek sira
+     * (On + Arka yan yana, or. 1280x400), degilse klasik 2x2. Gecersiz boyutta 2.
+     */
+    static int mosaicRows(int videoW, int videoH) {
+        if (videoW <= 0 || videoH <= 0) return 2;
+        return videoW >= 3 * videoH ? 1 : 2;
+    }
+
     private final Camera360Ui ui;
     private final DvrController dvr;
     private final Runnable onBack;
@@ -122,6 +135,9 @@ final class Camera360ClipViewer {
     private Surface mosaicSurface;
     /** Secili klip tek dosya (mozaik) mi; oynatici players[0]'dir. */
     private boolean currentSingle;
+    /** Tek dosya klipteki mozaik satir sayisi (video boyutundan cikarilir; 2 = klasik 2x2). */
+    private int singleMosaicRows = 2;
+    private RatioFrame stageRatio;
     private float touchX;
     private float touchY;
 
@@ -317,6 +333,7 @@ final class Camera360ClipViewer {
         if (!compact) sp.topMargin = ui.dp(8);
         playerCol.addView(stage, sp);
         RatioFrame ratio = new RatioFrame(ui.context, RATIO_W / (float) RATIO_H);
+        stageRatio = ratio;
         GradientDrawable stageBg = ui.roundRect(Color.BLACK, 16);
         ratio.setBackground(stageBg);
         ratio.setClipToOutline(true);
@@ -420,7 +437,13 @@ final class Camera360ClipViewer {
                 setFocus(-1);
                 return;
             }
-            int pos = (touchY < v.getHeight() / 2f ? 0 : 2) + (touchX < v.getWidth() / 2f ? 0 : 1);
+            int pos;
+            if (singleMosaicRows == 1) {
+                // Tek sira (On + Arka): iki hucre yan yana, sol On sag Arka.
+                pos = touchX < v.getWidth() / 2f ? 0 : 1;
+            } else {
+                pos = (touchY < v.getHeight() / 2f ? 0 : 2) + (touchX < v.getWidth() / 2f ? 0 : 1);
+            }
             setFocus(CameraGlEngine.GRID_ORDER[pos]);
         });
         return tv;
@@ -444,6 +467,13 @@ final class Camera360ClipViewer {
             m.postTranslate(-(pos % 2) * w, -(pos / 2) * h);
         }
         mosaicView.setTransform(m);
+    }
+
+    /** Sahne orani: tek sirali (On + Arka) tam mozaik 32:10; odak ya da klasik 2x2 16:10. */
+    private void applyStageRatio() {
+        if (stageRatio == null) return;
+        boolean singleRow = currentSingle && focusCam < 0 && singleMosaicRows == 1;
+        stageRatio.setRatio(singleRow ? 32f / 10f : RATIO_W / (float) RATIO_H);
     }
 
     private Button actionButton(int iconRes, int fill) {
@@ -1246,6 +1276,9 @@ final class Camera360ClipViewer {
         currentSingle = clip.isSingle();
         gridView.setVisibility(currentSingle ? View.GONE : View.VISIBLE);
         mosaicView.setVisibility(currentSingle ? View.VISIBLE : View.GONE);
+        // Satir sayisi klibin video boyutundan hazirlikta cikarilir; o ana kadar klasik oran.
+        singleMosaicRows = 2;
+        applyStageRatio();
         applyMosaicZoom();
         if (currentSingle) {
             openPlayer(clip.mosaic, token, 0);
@@ -1301,6 +1334,11 @@ final class Camera360ClipViewer {
         if (token != loadToken) return;
         MediaPlayer mp = players[cam];
         if (mp == null) return;
+        if (currentSingle && cam == 0) {
+            // Tek dosya klipte satir sayisi video boyutundan (On+Arka klipler tek sira).
+            singleMosaicRows = mosaicRows(mp.getVideoWidth(), mp.getVideoHeight());
+            applyStageRatio();
+        }
         prepared[cam] = true;
         durationMs = Math.max(durationMs, mp.getDuration());
         pendingPrepare--;
@@ -1472,6 +1510,7 @@ final class Camera360ClipViewer {
         gridRow0.setVisibility(cam < 0 || cam < 2 ? View.VISIBLE : View.GONE);
         gridRow1.setVisibility(cam < 0 || cam >= 2 ? View.VISIBLE : View.GONE);
         applyMosaicZoom();
+        applyStageRatio();
         if (current >= 0 && !currentSingle) {
             MediaPlayer m = master();
             int pos = m != null ? m.getCurrentPosition() : resumeMs;
@@ -1636,13 +1675,19 @@ final class Camera360ClipViewer {
         }
     }
 
-    /** Verilen en/boy oranini koruyarak ebeveynine sigan kutu. */
+    /** Verilen en/boy oranini koruyarak ebeveynine sigan kutu (oran klipte guncellenebilir). */
     private static final class RatioFrame extends FrameLayout {
-        private final float ratio;
+        private float ratio;
 
         RatioFrame(Context context, float ratio) {
             super(context);
             this.ratio = ratio;
+        }
+
+        void setRatio(float value) {
+            if (ratio == value) return;
+            ratio = value;
+            requestLayout();
         }
 
         @Override

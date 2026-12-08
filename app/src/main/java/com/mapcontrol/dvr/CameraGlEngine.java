@@ -1,3 +1,8 @@
+// Degisiklik (MapControl fork, Eray Burak ÇAKIR, 2026-12): GRID_ORDER RecMode.GRID_ORDER'a tasindi;
+// RecordConfig'e mozaik satir sayisi (rows) eklendi; kayit kopya talebi, mozaik yerlesimi ve
+// mozaik yazi boylari RecMode'daki saf mantiktan alinir (FRONT_REAR'da maske disi kamera
+// cizilmez/kopyalanmaz; ayri kayit davranisi aynen korunur).
+// Temel: MapControl (c) Berk Pekatik, Apache License 2.0; orijinal telif ve lisans bildirimleri korundu.
 package com.mapcontrol.dvr;
 
 import android.graphics.Bitmap;
@@ -45,7 +50,7 @@ public final class CameraGlEngine implements CameraHub.FrameListener {
     private static final String HUB_TAG = "gl-engine";
     private static final int CAM_COUNT = CameraHub.CAM_COUNT;
     /** Izgara sirasi (satir satir): On(0), Arka(3), Sol(2), Sag(1). CAMERA_IDS={5,4,8,9}. */
-    public static final int[] GRID_ORDER = {0, 3, 2, 1};
+    public static final int[] GRID_ORDER = RecMode.GRID_ORDER;
     private static final long RECORD_FRAME_NS = 1_000_000_000L / CameraRecorder.FPS;
     private static final long OVERLAY_REFRESH_MS = 250;
     private static final long REQUEST_TIMEOUT_MS = 3000;
@@ -141,10 +146,16 @@ public final class CameraGlEngine implements CameraHub.FrameListener {
         final int width;
         final int height;
         final boolean separate;
-        /** Ayri modda surfaces[i]'nin kamerasi; mozaikte kullanilmaz. */
+        /** Ayri modda surfaces[i]'nin kamerasi; mozaikte kayda giren kameralar (maske disi cizilmez). */
         final int[] cams;
         final String[] labels;
         final CameraRecorder.OverlayProvider overlay;
+        /** Mozaik satir sayisi (FOUR_CAMERAS 2, FRONT_REAR 1); ayri kayitta kullanilmaz. */
+        final int rows;
+        /** true: Ultra/Ultra+ kaydi Zero-Copy olmadan baslatilmaz ve Zero-Copy duserse iptal edilir. */
+        final boolean requireZeroCopy;
+        /** requireZeroCopy=true iken Zero-Copy calisma aninda duserse GL thread'inden cagrilir. */
+        final Runnable onAbort;
 
         /** labels: kamera sirasiyla (0=On,1=Sag,2=Sol,3=Arka) etiketler. */
         public RecordConfig(Surface[] surfaces, int width, int height, boolean separate,
@@ -154,6 +165,18 @@ public final class CameraGlEngine implements CameraHub.FrameListener {
 
         public RecordConfig(Surface[] surfaces, int width, int height, boolean separate, int[] cams,
                             String[] labels, CameraRecorder.OverlayProvider overlay) {
+            this(surfaces, width, height, separate, cams, labels, overlay, 2, false, null);
+        }
+
+        /** rows: mozaik satir sayisi (RecMode.rows()); ayri kayitta kullanilmaz. */
+        public RecordConfig(Surface[] surfaces, int width, int height, boolean separate, int[] cams,
+                            String[] labels, CameraRecorder.OverlayProvider overlay, int rows) {
+            this(surfaces, width, height, separate, cams, labels, overlay, rows, false, null);
+        }
+
+        public RecordConfig(Surface[] surfaces, int width, int height, boolean separate, int[] cams,
+                            String[] labels, CameraRecorder.OverlayProvider overlay, int rows,
+                            boolean requireZeroCopy, Runnable onAbort) {
             this.cams = cams != null ? cams : CameraRecorder.ALL_CAMS;
             this.surfaces = surfaces;
             this.width = width;
@@ -161,6 +184,9 @@ public final class CameraGlEngine implements CameraHub.FrameListener {
             this.separate = separate;
             this.labels = labels;
             this.overlay = overlay;
+            this.rows = rows;
+            this.requireZeroCopy = requireZeroCopy;
+            this.onAbort = onAbort;
         }
     }
 
@@ -252,7 +278,12 @@ public final class CameraGlEngine implements CameraHub.FrameListener {
     private long nextRecordNs;
     private long recordFrameIndex;
     private long lastOverlayMs;
-    private boolean zeroCopy;
+    private volatile boolean zeroCopy;
+
+    /** Zero-Copy (EGLImage) yolu su an etkin mi. */
+    public boolean isZeroCopyActive() {
+        return zeroCopy;
+    }
     private CamProgram cam2d;
     private CamProgram camExt;
     private int spriteProg;
@@ -814,6 +845,8 @@ public final class CameraGlEngine implements CameraHub.FrameListener {
             copyTexH[i] = 0;
             copySeq[i] = 0;
             drawTex[i] = 0;
+            lastCopy[i] = HabNative.COPY_NONE;
+            lastHold[i] = false;
         }
         demandSent = false;
         hub.clearDemand(HUB_TAG);
@@ -848,6 +881,15 @@ public final class CameraGlEngine implements CameraHub.FrameListener {
         zeroCopy = false;
         camExt = null;
         demandSent = false;
+        RecordConfig activeRec = record;
+        if (activeRec != null && activeRec.requireZeroCopy) {
+            Log.w(TAG, "sifir kopya kesildi; Ultra/Ultra+ kaydi durduruluyor");
+            destroyRecordSurfaces();
+            record = null;
+            if (activeRec.onAbort != null) {
+                activeRec.onAbort.run();
+            }
+        }
     }
 
     private void applyPreviewSurface(Surface surf, int w, int h) {
@@ -928,6 +970,10 @@ public final class CameraGlEngine implements CameraHub.FrameListener {
         if (cfg == null || cfg.surfaces == null || cfg.surfaces.length == 0) {
             return false;
         }
+        if (cfg.requireZeroCopy && !zeroCopy) {
+            Log.w(TAG, "Ultra/Ultra+ kaydi sifir kopya olmadan baslatilamaz");
+            return false;
+        }
         EGLSurface[] created = new EGLSurface[cfg.surfaces.length];
         try {
             for (int i = 0; i < created.length; i++) {
@@ -946,7 +992,7 @@ public final class CameraGlEngine implements CameraHub.FrameListener {
         nextRecordNs = recordStartNs;
         recordFrameIndex = 0;
         lastOverlayMs = 0;
-        float labelPx = cfg.height / (cfg.separate ? 26f : 34f);
+        float labelPx = RecMode.recordLabelPx(cfg.height, cfg.separate ? 1 : cfg.rows, cfg.separate);
         for (int i = 0; i < CAM_COUNT; i++) {
             String label = cfg.labels != null && i < cfg.labels.length ? cfg.labels[i] : "";
             labelSprites[i].update(new String[]{label}, labelPx);
@@ -979,11 +1025,10 @@ public final class CameraGlEngine implements CameraHub.FrameListener {
                 int auxMode = auxHeight > hub.getFrameHeight(cam) / 2 ? HabNative.COPY_FULL : HabNative.COPY_HALF;
                 if (previewMode != HabNative.COPY_FULL) previewMode = auxMode;
             }
-            int recordMode = HabNative.COPY_NONE;
-            if (record != null && !(record.separate && !CameraRecorder.contains(record.cams, cam))) {
-                recordMode = record.separate && record.height > hub.getFrameHeight(cam) / 2
-                        ? HabNative.COPY_FULL : HabNative.COPY_HALF;
-            }
+            int recordMode = record != null
+                    ? RecMode.recordCopyMode(CameraRecorder.contains(record.cams, cam),
+                            record.separate, record.height, hub.getFrameHeight(cam), record.rows)
+                    : HabNative.COPY_NONE;
             int mode;
             if (previewMode == HabNative.COPY_FULL || recordMode == HabNative.COPY_FULL) {
                 mode = HabNative.COPY_FULL;
@@ -994,10 +1039,15 @@ public final class CameraGlEngine implements CameraHub.FrameListener {
             }
             int copy = zeroCopy ? HabNative.COPY_NONE : mode;
             boolean hold = zeroCopy && mode != HabNative.COPY_NONE;
+            boolean releasingHold = demandSent && lastHold[cam] && !hold;
             if (!demandSent || copy != lastCopy[cam] || hold != lastHold[cam]) {
                 hub.setDemand(HUB_TAG, cam, copy, hold);
                 lastCopy[cam] = copy;
                 lastHold[cam] = hold;
+            }
+            if (releasingHold) {
+                // Kullanilmayan kamerada inUseIdx ION tamponunu hemen HAB sunucusuna iade et (OEM hijyeni).
+                HabNative.zcDetach(cam);
             }
         }
         demandSent = true;
@@ -1012,6 +1062,9 @@ public final class CameraGlEngine implements CameraHub.FrameListener {
                 continue;
             }
             if (zeroCopy) {
+                if (!lastHold[cam]) {
+                    continue; // tutulmayan kamerada zcAcquire cagirip ION tamponunu yeniden sabitleme
+                }
                 long v = HabNative.zcAcquire(cam);
                 if (v < 0) {
                     disableZeroCopy();
@@ -1140,7 +1193,9 @@ public final class CameraGlEngine implements CameraHub.FrameListener {
                 if (r.overlay != null) lines = r.overlay.getLines();
             } catch (Throwable ignored) {
             }
-            infoSprite.update(lines != null ? lines : new String[0], r.height / 28f);
+            // Ayri kayitta upstream davranisi korunur (h/28); mozaikte boyut RecMode'dan.
+            infoSprite.update(lines != null ? lines : new String[0],
+                    r.separate ? r.height / 28f : RecMode.recordInfoPx(r.height, r.rows));
         }
         long ptsNs = recordStartNs + recordFrameIndex * RECORD_FRAME_NS;
         if (r.separate) {
@@ -1174,13 +1229,21 @@ public final class CameraGlEngine implements CameraHub.FrameListener {
             if (drawTex[cam] == 0) drawSpriteCentered(noSignalSprite, 0, 0, w, h, w, h);
             drawSprite(labelSprites[cam], pad, pad, w, h);
         } else {
-            int qw = w / 2, qh = h / 2;
+            // Mozaik: hucreler RecMode'dan (satir sayisi moda gore; maske disi kamera cizilmez).
+            int[][] cells = RecMode.recordCells(r.cams, r.rows, w, h);
             for (int pos = 0; pos < CAM_COUNT; pos++) {
                 int c = GRID_ORDER[pos];
-                int col = pos % 2, row = pos / 2;
-                drawCam(c, -1f + col, -row, (float) col, 1f - row, (float) qw / qh, 0f);
-                if (drawTex[c] == 0) drawSpriteCentered(noSignalSprite, col * qw, row * qh, qw, qh, w, h);
-                drawSprite(labelSprites[c], col * qw + pad, row * qh + pad, w, h);
+                int[] cell = cells[c];
+                if (cell == null) continue; // kayda girmeyen kamera: hucresi de yok
+                int cx = cell[0], cy = cell[1], cw = cell[2], ch = cell[3];
+                // Piksel hucre -> NDC (x0 = 2x/W - 1, ust = 1 - 2y/H, alt = 1 - 2(y+h)/H).
+                float x0 = 2f * cx / w - 1f;
+                float x1 = 2f * (cx + cw) / w - 1f;
+                float yTop = 1f - 2f * cy / h;
+                float yBot = 1f - 2f * (cy + ch) / h;
+                drawCam(c, x0, yBot, x1, yTop, (float) cw / ch, 0f);
+                if (drawTex[c] == 0) drawSpriteCentered(noSignalSprite, cx, cy, cw, ch, w, h);
+                drawSprite(labelSprites[c], cx + pad, cy + pad, w, h);
             }
         }
         drawSprite(infoSprite, pad, h - infoSprite.h - pad, w, h);
