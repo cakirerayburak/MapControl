@@ -1,6 +1,9 @@
 // Degisiklik (MapControl fork, Eray Burak ÇAKIR, 2026-12): RecMode alan start overload'u eklendi;
 // tek tuvalde kamera listesi ve mozaik satiri moddan gelir, kopya talebi RecMode.recordCopyMode ile,
 // CPU yolu frontRear bilgi tasiyan 9 parametreli composeMosaic cagrisiyle calisir.
+// 2026-12-09 (arac): ilk kare denetimi eklendi (kodlayici FIRST_OUTPUT_TIMEOUT_MS icinde kare vermezse kayit
+// hataya duser; mesaja yol/codec/zero-copy/motor ve cizim sayaclari girer); baslamamis (0 bayt) klip dosyasi
+// birakilmaz; kayit olaylari DiagJournal'a ve USB bellekteki kayit-gunlugu.txt'ye yazilir.
 // Temel: MapControl (c) Berk Pekatik, Apache License 2.0; orijinal telif ve lisans bildirimleri korundu.
 package com.mapcontrol.dvr;
 
@@ -15,12 +18,17 @@ import android.util.Log;
 import android.view.Surface;
 
 import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * Kayit: varsayilan tek MP4 mozaik; istenirse 4 kamera ayri MP4 dosyalarina.
@@ -56,6 +64,11 @@ public class CameraRecorder {
     public static final String ID_TAG = "_id_";
     private static final long OVERLAY_REFRESH_MS = 250;
     private static final long EOS_TIMEOUT_MS = 3000;
+    /** Muxer (ilk kodlayici ciktisi) bu sure icinde baslamazsa kayit hataya duser. */
+    static final long FIRST_OUTPUT_TIMEOUT_MS = 12_000;
+    /** USB bellekteki kayit gunlugu (aracta logcat ~10 dk'da doner; neden bellekle tasinir). */
+    static final String USB_LOG_NAME = "kayit-gunlugu.txt";
+    static final long USB_LOG_MAX_BYTES = 64 * 1024;
 
     /** Kayda gomulecek satirlar: [tarih-saat, hiz]. Null donerse yazi yazilmaz. */
     public interface OverlayProvider {
@@ -111,11 +124,25 @@ public class CameraRecorder {
     }
 
     private volatile File outFile;
+    /** USB kayitlarinda olaylar kayit klasorundeki {@link #USB_LOG_NAME} dosyasina da yazilir. */
+    private volatile boolean usbLog;
+    /** Bu kayit icin sabitlenen gunluk hedefi: start()'ta usbLog'dan kopyalanir (kapanan eski worker karismasin). */
+    private volatile boolean sessionLog;
+    private final ExecutorService logExec = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "dvr-log");
+        t.setDaemon(true);
+        return t;
+    });
     private long startMs;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
     public boolean isRecording() {
         return recording;
+    }
+
+    /** true ise kayit olaylari kayit klasorundeki gunluk dosyasina da yazilir (USB kaynaklari). */
+    public void setUsbLog(boolean enabled) {
+        usbLog = enabled;
     }
 
     public boolean isSeparateMode() {
@@ -235,6 +262,7 @@ public class CameraRecorder {
         if (isBusy()) {
             return;
         }
+        sessionLog = usbLog;
         recWidth = width;
         recHeight = height;
         separateMode = separate;
@@ -359,6 +387,9 @@ public class CameraRecorder {
         List<Sink> sinks = new ArrayList<>();
         boolean glPath = false;
         try {
+            note("istendi " + recWidth + "x" + recHeight + " " + (separateMode ? "ayri" : "mozaik " + recMode)
+                    + (RecMode.requiresStrictHardwarePath(recWidth, recHeight, separateMode) ? " kati" : "")
+                    + (forceCpu ? " CPU" : ""));
             List<File> files = buildFiles(new Date());
             synchronized (outFiles) {
                 outFiles.clear();
@@ -439,12 +470,14 @@ public class CameraRecorder {
             }
             String activeCodec = !sinks.isEmpty() && sinks.get(0).codec != null
                     ? sinks.get(0).codec.getName() : (hwCodecName != null ? hwCodecName : "unknown");
-            Log.i(TAG, "kayit basladi (" + (glPath ? "GL yuzey" : "CPU") + ", "
+            String startedLine = "kayit basladi (" + (glPath ? "GL yuzey" : "CPU") + ", "
                     + recWidth + "x" + recHeight + ", " + (bitrateFor(recWidth, recHeight) / 1000) + " kbps, "
                     + "codec=" + activeCodec + ", zeroCopy=" + engine.isZeroCopyActive()
                     + (separateMode
                     ? ", ayri " + java.util.Arrays.toString(recCams)
-                    : ", mozaik " + recMode) + ")");
+                    : ", mozaik " + recMode) + ")";
+            Log.i(TAG, startedLine);
+            note(startedLine);
             if (listener != null) {
                 mainHandler.post(() -> listener.onStarted(startedFile));
             }
@@ -460,13 +493,20 @@ public class CameraRecorder {
             Log.w(TAG, "kayit hata", e);
             recording = false; // or. USB cikarildi: yazma hatasi kaydi bitirir
             if (!stopping) {
+                note("hata " + e.getClass().getSimpleName() + ": " + e.getMessage());
                 postError(listener, "Kayit hatasi: " + e.getMessage());
             }
         } finally {
             if (glPath) {
                 engine.stopRecording();
             }
+            int started = 0;
+            for (Sink sink : sinks) {
+                if (sink.muxerStarted) started++;
+            }
             releaseSinks(sinks);
+            note("bitti baslayan=" + started + "/" + sinks.size() + ", yazilan=" + totalWrittenBytes + " bayt, motor="
+                    + (engine.isEngineAlive() ? "canli" : "kapali") + ", " + engine.recordFaultSummary());
             hub.clearDemand(HUB_TAG);
             hub.release(HUB_TAG);
             if (worker == Thread.currentThread()) {
@@ -507,8 +547,20 @@ public class CameraRecorder {
 
     private static void releaseSinks(List<Sink> sinks) {
         for (Sink sink : sinks) {
+            // Muxer hic baslamadiysa dosya bostur (kodlayicidan kare gelmedi): 0 baytlik klip birakma.
+            File file = sink.file;
+            boolean muxerCreated = sink.muxer != null;
+            boolean muxerStarted = sink.muxerStarted;
             releaseSink(sink);
+            if (file != null && isEmptyUnstartedClip(muxerStarted, muxerCreated, file.length())) {
+                file.delete();
+            }
         }
+    }
+
+    /** Baslamamis (0 bayt) klip silinsin mi: yalniz muxer kurulup hic baslamamis ve dosya hala bossa. */
+    static boolean isEmptyUnstartedClip(boolean muxerStarted, boolean muxerCreated, long lengthBytes) {
+        return !muxerStarted && muxerCreated && lengthBytes == 0;
     }
 
     private static void releaseSink(Sink sink) {
@@ -638,11 +690,13 @@ public class CameraRecorder {
     private void runSurfaceLoop(List<Sink> sinks) {
         MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
         long timeoutUs = sinks.size() > 1 ? 2_500 : 10_000;
+        long firstOutputDeadline = SystemClock.uptimeMillis() + FIRST_OUTPUT_TIMEOUT_MS;
         while (recording) {
             maybeStartRotation(sinks);
             for (Sink sink : sinks) {
                 drainSink(sink, info, timeoutUs);
             }
+            checkFirstOutput(sinks, firstOutputDeadline, "GL yuzey");
         }
         // Yeni kare yazilmasin, sonra EOS
         engine.stopRecording();
@@ -684,6 +738,7 @@ public class CameraRecorder {
         long lastOverlayMs = 0;
         long frameIndex = 0;
         long nextFrameUs = System.nanoTime() / 1000;
+        long firstOutputDeadline = SystemClock.uptimeMillis() + FIRST_OUTPUT_TIMEOUT_MS;
         while (recording) {
             long nowUs = System.nanoTime() / 1000;
             if (nowUs >= nextFrameUs) {
@@ -754,6 +809,7 @@ public class CameraRecorder {
             for (Sink sink : sinks) {
                 drainSink(sink, info, sinks.size() > 1 ? 2_000 : 10_000);
             }
+            checkFirstOutput(sinks, firstOutputDeadline, "CPU");
         }
         hub.clearDemand(HUB_TAG);
         if (frameIndex == 0) {
@@ -794,6 +850,58 @@ public class CameraRecorder {
             if (all) return;
         }
         Log.w(TAG, "EOS zaman asimi; dosyalar mevcut haliyle kapatiliyor");
+    }
+
+    /**
+     * Ilk cikti denetimi: sure dolmus ve hicbir muxer baslamamissa (kodlayici kare vermedi) kaydi nedeniyle
+     * bitirir; "kayit suruyor" gorunup 0 baytlik dosya kalmasin.
+     */
+    private void checkFirstOutput(List<Sink> sinks, long deadlineMs, String path) {
+        if (SystemClock.uptimeMillis() < deadlineMs) {
+            return;
+        }
+        for (Sink sink : sinks) {
+            if (sink.muxerStarted) return;
+        }
+        Sink s0 = sinks.isEmpty() ? null : sinks.get(0);
+        throw new IllegalStateException("Kodlayicidan " + (FIRST_OUTPUT_TIMEOUT_MS / 1000)
+                + " sn icinde kare gelmedi (" + path + ", codec="
+                + (s0 != null && s0.codec != null ? s0.codec.getName() : "-")
+                + ", zeroCopy=" + engine.isZeroCopyActive()
+                + ", motor=" + (engine.isEngineAlive() ? "canli" : "kapali")
+                + ", " + engine.recordFaultSummary() + ")");
+    }
+
+    /** Olayi kalici gunluge (DiagJournal) ve USB kayitlarinda bellekteki gunluk dosyasina yazirir; firlatmaz. */
+    private void note(String msg) {
+        try {
+            com.mapcontrol.util.DiagJournal.event("kamera", msg);
+        } catch (Throwable ignored) {
+        }
+        final File dir = outDir;
+        if (!sessionLog || dir == null) {
+            return;
+        }
+        final String line = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(new Date())
+                + " " + msg.replace('\n', ' ');
+        try {
+            logExec.execute(() -> appendUsbLog(dir, line));
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void appendUsbLog(File dir, String line) {
+        try {
+            File f = new File(dir, USB_LOG_NAME);
+            if (f.length() > USB_LOG_MAX_BYTES) {
+                f.delete(); // sinir asildi: gecmis feda, gunlugun surekli yazilmasi onemli
+            }
+            try (FileOutputStream out = new FileOutputStream(f, true)) {
+                out.write((line + "\n").getBytes(StandardCharsets.UTF_8));
+            }
+        } catch (IOException | RuntimeException ignored) {
+            // gunluk kaydin kendisini bozamaz
+        }
     }
 
     private void postError(Listener listener, String msg) {

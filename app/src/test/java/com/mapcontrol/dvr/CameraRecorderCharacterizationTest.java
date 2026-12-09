@@ -112,4 +112,17 @@ public class CameraRecorderCharacterizationTest {
         assertArrayEquals(new int[]{0, 3}, DvrController.camsOf(0b1001));
         assertArrayEquals(new int[]{0, 2}, DvrController.camsOf(0b0101));
     }
+
+    /** 2026-12-09 (arac): kodlayicidan kare gelmeyen kayit 0 baytlik klip birakmamali. */
+    @Test
+    public void bosBaslamamisKlip_yalnizBosVeBaslamamisOlanSilinir() {
+        // muxer kurulmus, hic baslamamis, dosya bos -> sil
+        assertTrue(CameraRecorder.isEmptyUnstartedClip(false, true, 0));
+        // muxer baslamis (icerik yazilmis olabilir) -> silme
+        assertFalse(CameraRecorder.isEmptyUnstartedClip(true, true, 0));
+        // muxer kurulamamis (dosyayi biz acmadik) -> silme
+        assertFalse(CameraRecorder.isEmptyUnstartedClip(false, false, 0));
+        // dosyada veri var -> silme
+        assertFalse(CameraRecorder.isEmptyUnstartedClip(false, true, 1));
+    }
 }

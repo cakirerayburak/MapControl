@@ -2,6 +2,8 @@
 // RecordConfig'e mozaik satir sayisi (rows) eklendi; kayit kopya talebi, mozaik yerlesimi ve
 // mozaik yazi boylari RecMode'daki saf mantiktan alinir (FRONT_REAR'da maske disi kamera
 // cizilmez/kopyalanmaz; ayri kayit davranisi aynen korunur).
+// 2026-12-09 (arac): kayit cizim saglik sayaclari eklendi (isEngineAlive / recordFaultSummary); kodlayici
+// kare vermediginde CameraRecorder hata mesajinda hangi baglantinin koptugu okunur.
 // Temel: MapControl (c) Berk Pekatik, Apache License 2.0; orijinal telif ve lisans bildirimleri korundu.
 package com.mapcontrol.dvr;
 
@@ -209,6 +211,12 @@ public final class CameraGlEngine implements CameraHub.FrameListener {
     private final CameraHub hub = CameraHub.get();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final Object lock = new Object();
+
+    /** Kayit cizim saglik sayaclari (son kayit basindan beri; ilk-kare denetiminin hata mesaji icin). */
+    private volatile int recDrawTotal;
+    private volatile int recMakeCurrentFail;
+    private volatile int recSwapFail;
+    private volatile int recLastEglError;
 
     // lock ile korunur
     private Thread thread;
@@ -992,6 +1000,10 @@ public final class CameraGlEngine implements CameraHub.FrameListener {
         nextRecordNs = recordStartNs;
         recordFrameIndex = 0;
         lastOverlayMs = 0;
+        recDrawTotal = 0;
+        recMakeCurrentFail = 0;
+        recSwapFail = 0;
+        recLastEglError = 0;
         float labelPx = RecMode.recordLabelPx(cfg.height, cfg.separate ? 1 : cfg.rows, cfg.separate);
         for (int i = 0; i < CAM_COUNT; i++) {
             String label = cfg.labels != null && i < cfg.labels.length ? cfg.labels[i] : "";
@@ -1051,6 +1063,22 @@ public final class CameraGlEngine implements CameraHub.FrameListener {
             }
         }
         demandSent = true;
+    }
+
+    /** GL motor thread'i calisiyor mu. */
+    public boolean isEngineAlive() {
+        synchronized (lock) {
+            Thread t = thread;
+            return t != null && t.isAlive();
+        }
+    }
+
+    /** Kayit cizim saglik ozeti; kodlayici kare vermediginde kayit hata mesajina girer. */
+    public String recordFaultSummary() {
+        String eglErr = recLastEglError != 0 && recLastEglError != EGL14.EGL_SUCCESS
+                ? " (egl=0x" + Integer.toHexString(recLastEglError) + ")" : "";
+        return "cizim=" + recDrawTotal + ", makeCurrent hatasi=" + recMakeCurrentFail
+                + ", swap hatasi=" + recSwapFail + eglErr;
     }
 
     /** true: en az bir kamerada yeni kare. */
@@ -1217,6 +1245,8 @@ public final class CameraGlEngine implements CameraHub.FrameListener {
     private void renderRecordTarget(RecordConfig r, int surfaceIdx, int cam, long ptsNs) {
         EGLSurface surface = recordEgl[surfaceIdx];
         if (surface == null || !egl.makeCurrent(surface)) {
+            recMakeCurrentFail++;
+            recLastEglError = EGL14.eglGetError();
             return;
         }
         int w = r.width, h = r.height;
@@ -1249,7 +1279,11 @@ public final class CameraGlEngine implements CameraHub.FrameListener {
         drawSprite(infoSprite, pad, h - infoSprite.h - pad, w, h);
         egl.setPresentationTime(surface, ptsNs);
         if (!egl.swap(surface)) {
-            Log.w(TAG, "encoder yuzeyine yazilamadi (egl=0x" + Integer.toHexString(EGL14.eglGetError()) + ")");
+            recSwapFail++;
+            recLastEglError = EGL14.eglGetError();
+            Log.w(TAG, "encoder yuzeyine yazilamadi (egl=0x" + Integer.toHexString(recLastEglError) + ")");
+        } else {
+            recDrawTotal++;
         }
     }
 

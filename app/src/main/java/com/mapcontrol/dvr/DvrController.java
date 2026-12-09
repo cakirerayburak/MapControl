@@ -1,6 +1,8 @@
 // Degisiklik (MapControl fork, Eray Burak ÇAKIR, 2026-12): Tek tuval kayit modu, Ultra/Ultra+
 // profil/kalite erisimi, USB %10 bos alan rezervi + histerezisli silme ve ana thread'deki USB
 // I/O cagrilarinin mevcut usbProbe/io thread'lerine tasinmasi eklendi.
+// 2026-12-09 (arac): USB kaynakli kayitlarda kayit olaylari kayit klasorundeki kayit-gunlugu.txt'ye
+// de yazilir (CameraRecorder.setUsbLog); aracta logcat hizla dondugu icin.
 // Temel: MapControl (c) Berk Pekatik, Apache License 2.0; orijinal telif ve lisans bildirimleri korundu.
 package com.mapcontrol.dvr;
 
@@ -1129,6 +1131,8 @@ public final class DvrController {
         int[] cams = src == Source.AUTO_INTERNAL ? null : usbRecordCams();
         RecMode mode = getRecMode();
         boolean cpu = isCpuRender();
+        // USB kaynaklarinda kayit olaylari bellekteki kayit-gunlugu.txt'ye de yazilir (aracta logcat hizli doner).
+        recorder.setUsbLog(src == Source.MANUAL_USB || src == Source.AUTO_USB);
         recorder.start(dir, new RecorderCallbacks(src), w, h, cams, SEGMENT_MS, true, cpu, mode);
         Log.i(TAG, "kayit istendi: " + src + " -> " + dir + " " + w + "x" + h + " "
                 + (cams == null ? "mozaik " + mode : "ayri " + java.util.Arrays.toString(cams)) + (cpu ? " CPU" : ""));
