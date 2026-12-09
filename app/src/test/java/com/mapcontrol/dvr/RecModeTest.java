@@ -120,6 +120,17 @@ public class RecModeTest {
         assertTrue(RecMode.requiresStrictHardwarePath(2560, 800, false));
         assertTrue(RecMode.requiresStrictHardwarePath(1600, 1000, false));
 
+        // On + Arka Ultra/Ultra+ dogrudan okuma yolunu zorunlu kilmaz (aracin GPU surucusu yolu sunmuyor).
+        assertFalse(RecMode.requiresZeroCopy(RecMode.FRONT_REAR, false, 1920, 600));
+        assertFalse(RecMode.requiresZeroCopy(RecMode.FRONT_REAR, false, 2560, 800));
+        // 4 kamera Ultra'da zorunluluk korunur; mod bilinmiyorsa da korunur.
+        assertTrue(RecMode.requiresZeroCopy(RecMode.FOUR_CAMERAS, false, 1600, 1000));
+        assertTrue(RecMode.requiresZeroCopy(null, false, 1600, 1000));
+        // Ultra altindaki kademeler ve ayri kayit zorunlu kilmaz.
+        assertFalse(RecMode.requiresZeroCopy(RecMode.FOUR_CAMERAS, false, 1280, 800));
+        assertFalse(RecMode.requiresZeroCopy(RecMode.FRONT_REAR, false, 1280, 400));
+        assertFalse(RecMode.requiresZeroCopy(RecMode.FRONT_REAR, true, 1280, 800));
+
         assertEquals(RecMode.RES_ULTRA, RecMode.stepDownResIndex(RecMode.FRONT_REAR, false, RecMode.RES_ULTRA_PLUS));
         assertEquals(RecMode.RES_HIGH, RecMode.stepDownResIndex(RecMode.FRONT_REAR, false, RecMode.RES_ULTRA));
         assertEquals(-1, RecMode.stepDownResIndex(RecMode.FRONT_REAR, false, RecMode.RES_HIGH));

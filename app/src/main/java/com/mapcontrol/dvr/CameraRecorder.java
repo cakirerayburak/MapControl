@@ -4,6 +4,8 @@
 // 2026-12-09 (arac): ilk kare denetimi eklendi (kodlayici FIRST_OUTPUT_TIMEOUT_MS icinde kare vermezse kayit
 // hataya duser; mesaja yol/codec/zero-copy/motor ve cizim sayaclari girer); baslamamis (0 bayt) klip dosyasi
 // birakilmaz; kayit olaylari DiagJournal'a ve USB bellekteki kayit-gunlugu.txt'ye yazilir.
+// 2026-12-09 (arac): On + Arka Ultra/Ultra+ kopya yolundan da kaydedilir (RecMode.requiresZeroCopy);
+// donanimsal kodlayici ve dogal cozunurluk denetimi aynen kalir, 4 kamera Ultra dogrudan okuma yolu ister.
 // Temel: MapControl (c) Berk Pekatik, Apache License 2.0; orijinal telif ve lisans bildirimleri korundu.
 package com.mapcontrol.dvr;
 
@@ -398,6 +400,9 @@ public class CameraRecorder {
             final File startedFile = files.get(0);
             outFile = startedFile;
             boolean strictUltra = RecMode.requiresStrictHardwarePath(recWidth, recHeight, separateMode);
+            // On + Arka Ultra kopya yolundan da kaydedilir; 4 kamera Ultra dogrudan okuma yolunu zorunlu kilar.
+            boolean needZeroCopy = strictUltra
+                    && RecMode.requiresZeroCopy(recMode, separateMode, recWidth, recHeight);
             String hwCodecName = null;
             if (strictUltra) {
                 if (forceCpu) {
@@ -427,12 +432,14 @@ public class CameraRecorder {
                 }
                 glPath = engine.startRecording(new CameraGlEngine.RecordConfig(surfaces,
                         recWidth, recHeight, false, recCams, CAM_SUFFIX, overlayProvider,
-                        recMode.rows(), true, () -> {
+                        recMode.rows(), needZeroCopy, needZeroCopy ? () -> {
                             abortedByZeroCopyLoss = true;
                             recording = false;
-                        }));
+                        } : null));
                 if (!glPath) {
-                    throw new IllegalStateException("Ultra/Ultra+ icin Zero-Copy GPU yolu kurulamadi");
+                    throw new IllegalStateException(needZeroCopy
+                            ? "Ultra/Ultra+ icin Zero-Copy GPU yolu kurulamadi"
+                            : "Ultra/Ultra+ icin GL kayit yolu kurulamadi");
                 }
             } else {
                 try {

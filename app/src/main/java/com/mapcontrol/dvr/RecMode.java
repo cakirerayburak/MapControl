@@ -1,6 +1,8 @@
 // Degisiklik (MapControl fork, Eray Burak ÇAKIR, 2026-12): FRONT_REAR (On + Arka) kayit modu ile
 // Ultra / Ultra+ profil tablolari, geriye uyumlu 0..4 kalite esleme, bit hizi gecersiz kilma,
 // 5 parametreli recordCopyMode ve saf JVM on-denetim yardimcilari eklendi. FOUR_CAMERAS korunur.
+// 2026-12-09 (arac): On + Arka Ultra/Ultra+'ta Zero-Copy zorunlulugu kaldirildi (requiresZeroCopy); aracin
+// GPU surucusu EGL_EXT_image_dma_buf_import sunmuyor. Donanimsal kodlayici/geometri kosullari ve 4 kamera Ultra aynen.
 // Temel: MapControl (c) Berk Pekatik, Apache License 2.0; orijinal telif ve lisans bildirimleri korundu.
 // Bu dosya Apache License 2.0 kosullarina uygun olarak dagitilir; tam metin kok dizindeki LICENSE dosyasindadir.
 package com.mapcontrol.dvr;
@@ -156,11 +158,20 @@ public enum RecMode {
     }
 
     /**
-     * Ultra / Ultra+ tek tuval profili mi (dogrudan donanimsal H.264 + dogrulanmis dogal geometri +
-     * Zero-Copy zorunlu; sessiz CPU veya yazilimsal encoder dususu yasak).
+     * Ultra / Ultra+ tek tuval profili mi (dogrudan donanimsal H.264 + dogrulanmis dogal geometri zorunlu;
+     * sessiz CPU veya yazilimsal encoder dususu yasak). Zero-Copy zorunlulugu icin bkz. requiresZeroCopy.
      */
     public static boolean requiresStrictHardwarePath(int width, int height, boolean separate) {
         return !separate && (width > CameraRecorder.WIDTH || height > CameraRecorder.HEIGHT);
+    }
+
+    /**
+     * Ultra / Ultra+ tek tuval kaydi GPU'nun dogrudan okuma yolunu (Zero-Copy) zorunlu kiliyor mu?
+     * On + Arka'da zorunlu degil: kayit kopya yolundan da yapilir (donanimsal kodlayici ve dogal
+     * cozunurluk kosullari yine aranir). 4 kamera Ultra'da zorunluluk korunur.
+     */
+    public static boolean requiresZeroCopy(RecMode mode, boolean separate, int width, int height) {
+        return requiresStrictHardwarePath(width, height, separate) && mode != RecMode.FRONT_REAR;
     }
 
     /** Bir kameraya dusen cikis hucre boyutu {cellW, cellH}. */
