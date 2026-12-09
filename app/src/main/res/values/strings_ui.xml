@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Degisiklik (MapControl fork, Eray Burak ÇAKIR, 2026-12): Kamera 360 kayit modu ve kalite kademeleri
-     (On + Arka, Ultra, Ultra+) dizeleri eklendi.
+     (On + Arka, Ultra, Ultra+) dizeleri eklendi; hesap/katalog adresleri (adbauth.frostnav.com, frostnav.com)
+     resmi derlemeyle ayni olacak sekilde guncellendi.
      Temel: MapControl (c) Berk Pekatik, Apache License 2.0; orijinal telif ve lisans bildirimleri korundu. -->
 <resources>
     <string name="common_on">On</string>
@@ -55,7 +56,7 @@
     <string name="settings_version_latest_failed">Latest version: Failed to load</string>
     <string name="settings_version_latest_error">Latest version: Error</string>
     <string name="settings_install_title">Install</string>
-    <string name="settings_install_body">This app can be installed free from https://vnoisy.dev</string>
+    <string name="settings_install_body">This app can be installed free from https://frostnav.com</string>
     <string name="settings_changelog_title">Release notes</string>
     <string name="settings_changelog_not_found">No release notes found.</string>
     <string name="settings_changelog_load_failed">Could not load release notes. (HTTP %1$d)</string>
@@ -1216,10 +1217,10 @@
     <string name="wallpaper_cloud_section_title">My account images (%1$d/%2$d)</string>
     <string name="wallpaper_cloud_refresh">Refresh</string>
     <string name="wallpaper_cloud_loading">Loading images from your account…</string>
-    <string name="wallpaper_cloud_no_account">Once paired with your phone, the images you upload to your MapControl account appear here. Add them at adbauth.vnoisy.dev → Wallpapers or in the mobile app.</string>
+    <string name="wallpaper_cloud_no_account">Once paired with your phone, the images you upload to your MapControl account appear here. Add them at adbauth.frostnav.com → Wallpapers or in the mobile app.</string>
     <string name="wallpaper_cloud_offline">No internet; account images cannot be loaded right now.</string>
     <string name="wallpaper_cloud_error">Could not load account images. Tap Refresh later.</string>
-    <string name="wallpaper_cloud_empty">No images in your account. Add up to 5 at adbauth.vnoisy.dev → Wallpapers or in the mobile app.</string>
+    <string name="wallpaper_cloud_empty">No images in your account. Add up to 5 at adbauth.frostnav.com → Wallpapers or in the mobile app.</string>
     <string name="wallpaper_cloud_hint">Tap an image: the car downloads it, fits it to the screen and applies it. Downloaded images stay in the SVWallpaper folder and also show under your saved images below.</string>
     <string name="wallpaper_cloud_unnamed">Wallpaper</string>
     <string name="wallpaper_cloud_downloaded">in car</string>
@@ -1233,7 +1234,7 @@
     <string name="wallpaper_public_sort_new">Newest</string>
     <string name="wallpaper_public_section_title">Public wallpapers (%1$d)</string>
     <string name="wallpaper_public_loading">Loading public wallpapers…</string>
-    <string name="wallpaper_public_empty">No public wallpapers yet. Members share them at adbauth.vnoisy.dev → Wallpapers → Make public.</string>
+    <string name="wallpaper_public_empty">No public wallpapers yet. Members share them at adbauth.frostnav.com → Wallpapers → Make public.</string>
     <string name="wallpaper_public_hint">Images shared by members. Tap ♡ to like; Download &amp; apply fits the image to the screen. Downloaded images stay in the car.</string>
     <string name="wallpaper_public_hint_no_vote">Images shared by members. Download &amp; apply fits the image to the screen. To like images, pair the car with the MapControl mobile app.</string>
     <string name="wallpaper_public_vote_needs_account">To like images, pair the car with the MapControl mobile app (same account).</string>

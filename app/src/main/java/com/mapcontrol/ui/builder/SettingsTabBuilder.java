@@ -1,3 +1,6 @@
+// Degisiklik (MapControl fork, Eray Burak ÇAKIR, 2026-12): surum/duyuru kontrolu resmi FrostNav ucuna
+// (api.frostnav.com) baglandi; eski api.vnoisy.dev ucu yanit vermiyor.
+// Temel: MapControl (c) Berk Pekatik, Apache License 2.0; orijinal telif ve lisans bildirimleri korundu.
 package com.mapcontrol.ui.builder;
 import android.content.Context;
 import android.content.Intent;
@@ -671,7 +674,7 @@ public class SettingsTabBuilder {
                 }
 
                 String token = callback.getCarToken();
-                URL url = new URL("https://api.vnoisy.dev/api/announcement/get");
+                URL url = new URL("https://api.frostnav.com/api/announcement/get");
                 HttpURLConnection connection = (HttpURLConnection) url.openConnection();
                 connection.setRequestMethod("GET");
                 connection.setConnectTimeout(5000);
