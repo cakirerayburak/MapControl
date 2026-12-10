@@ -3,6 +3,7 @@
 // I/O cagrilarinin mevcut usbProbe/io thread'lerine tasinmasi eklendi.
 // 2026-12-09 (arac): USB kaynakli kayitlarda kayit olaylari kayit klasorundeki kayit-gunlugu.txt'ye
 // de yazilir (CameraRecorder.setUsbLog); aracta logcat hizla dondugu icin.
+// 2026-12-09 (arac): "Performans gunlugu" ayari eklendi (perfDiag, varsayilan acik; CameraRecorder'a iletilir).
 // Temel: MapControl (c) Berk Pekatik, Apache License 2.0; orijinal telif ve lisans bildirimleri korundu.
 package com.mapcontrol.dvr;
 
@@ -104,6 +105,8 @@ public final class DvrController {
     private static final String KEY_CPU_RENDER = "cpuRender";
     /** Kamera tamponlari onbellekli ("hizli okuma"); gizli ayar, varsayilan acik. */
     private static final String KEY_ION_CACHED = "ionCached";
+    /** Kayit performans gunlugu (10 sn'lik ozetler kayit-gunlugu.txt'ye); varsayilan acik. */
+    private static final String KEY_PERF_DIAG = "perfDiag";
     /**
      * Kayit (encoder'lar) acikken true. Surec kayit sirasinda olurse (or. son uygulamalardan
      * kaydirma: bu ROM on plan servisine ragmen sureci oldurur) true kalir; sonraki acilista
@@ -378,6 +381,7 @@ public final class DvrController {
         if (match) {
             Log.i(TAG, "USB ayriliyor, kayit durduruluyor: " + path);
             holdUntil(VOLUME_STOP_HOLD_MS);
+            recorder.noteEject(); // kayit gunlugu: END satirinin nedeni "usb-cikarildi"
             stopRecording(false);
         }
     }
@@ -435,6 +439,16 @@ public final class DvrController {
         prefs.edit().putBoolean(KEY_ION_CACHED, enabled).apply();
         HabNative.setIonCached(enabled);
         CameraHub.get().restartAll();
+    }
+
+    /** Kayit performans gunlugu acik mi (kayit basinda CameraRecorder'a iletilir). */
+    public boolean isPerfDiagnosticsEnabled() {
+        return prefs.getBoolean(KEY_PERF_DIAG, true);
+    }
+
+    /** Bir sonraki kayit basinda gecerli olur; acik kaydin tanisi etkilenmez. */
+    public void setPerfDiagnosticsEnabled(boolean enabled) {
+        prefs.edit().putBoolean(KEY_PERF_DIAG, enabled).apply();
     }
 
     /**
@@ -1133,6 +1147,7 @@ public final class DvrController {
         boolean cpu = isCpuRender();
         // USB kaynaklarinda kayit olaylari bellekteki kayit-gunlugu.txt'ye de yazilir (aracta logcat hizli doner).
         recorder.setUsbLog(src == Source.MANUAL_USB || src == Source.AUTO_USB);
+        recorder.setPerfDiagnosticsEnabled(isPerfDiagnosticsEnabled());
         recorder.start(dir, new RecorderCallbacks(src), w, h, cams, SEGMENT_MS, true, cpu, mode);
         Log.i(TAG, "kayit istendi: " + src + " -> " + dir + " " + w + "x" + h + " "
                 + (cams == null ? "mozaik " + mode : "ayri " + java.util.Arrays.toString(cams)) + (cpu ? " CPU" : ""));

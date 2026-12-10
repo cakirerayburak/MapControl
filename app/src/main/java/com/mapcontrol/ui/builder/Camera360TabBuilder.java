@@ -3,6 +3,7 @@
 // etiketleri/tahmin/yer hesabi kayit modunun boyutunu gosterir (dvr.usbRecordSize). Ultra/Ultra+
 // icin 4/5 kademeli secici, USB bellek depolama ozetinin arka planda olculmesi ve ana thread'de
 // dosya sistemine erisimin kaldirilmasi eklendi.
+// 2026-12-09 (arac): Gelismis ayarlara "Performans gunlugu" anahtari eklendi (perfDiag; hizli okuma anahtari gibi).
 // Temel: MapControl (c) Berk Pekatik, Apache License 2.0; orijinal telif ve lisans bildirimleri korundu.
 package com.mapcontrol.ui.builder;
 
@@ -179,6 +180,7 @@ public class Camera360TabBuilder {
     private UiStyles.TernarySegmentHandle layoutSegment;
     private UiStyles.TernarySegmentHandle renderSegment;
     private UiStyles.BinarySegmentHandle fastReadSegment;
+    private UiStyles.BinarySegmentHandle perfDiagSegment;
     private LinearLayout camChipRow;
     private final TextView[] camChips = new TextView[4];
     private boolean recordStartPending;
@@ -1475,8 +1477,9 @@ public class Camera360TabBuilder {
 
     /**
      * Katlanir "Gelismis ayarlar": USB kayit duzeni (tek tuval / ayri dosyalar), ayri kayitta
-     * kaydedilecek kameralar (tek kamera da secilebilir), kayit isleme yolu (GPU / CPU) ve
-     * kamera hizli okuma. Kayit surerken kilitlidir; degisiklik sonraki kayitta gecerlidir.
+     * kaydedilecek kameralar (tek kamera da secilebilir), kayit isleme yolu (GPU / CPU),
+     * kamera hizli okuma ve performans gunlugu. Kayit surerken kilitlidir; degisiklik sonraki
+     * kayitta gecerlidir.
      */
     private View buildAdvancedView() {
         ScrollView scroll = new ScrollView(context);
@@ -1484,7 +1487,9 @@ public class Camera360TabBuilder {
         scroll.setVerticalScrollBarEnabled(false);
         LinearLayout root = new LinearLayout(context);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(0, 0, 0, dp(12));
+        // 2026-12-10 (arac): alt bosluk, yuzen geri tusunun (sag orta) kapladigi bant kadar buyutuldu;
+        // yoksa sayfa en alta kayinca son satirin anahtari tusun altinda kaliyordu.
+        root.setPadding(0, 0, 0, dp(80));
         scroll.addView(root, new ScrollView.LayoutParams(
                 ScrollView.LayoutParams.MATCH_PARENT, ScrollView.LayoutParams.WRAP_CONTENT));
         LinearLayout header = buildHeader(R.string.camera360_adv_title);
@@ -1604,6 +1609,20 @@ public class Camera360TabBuilder {
                     }
                     dvr.setCameraFastReadEnabled(on);
                 });
+
+        perfDiagSegment = UiStyles.addBinarySegmentedControl(context, advancedColumn,
+                context.getString(R.string.camera360_adv_perf_diag),
+                context.getString(R.string.common_yes), context.getString(R.string.common_no),
+                context.getString(R.string.camera360_adv_perf_diag_help_yes),
+                context.getString(R.string.camera360_adv_perf_diag_help_no),
+                dvr.isPerfDiagnosticsEnabled(),
+                on -> {
+                    if (dvr.isRecording() || recordStartPending) {
+                        perfDiagSegment.syncVisualWithoutCommit(dvr.isPerfDiagnosticsEnabled());
+                        return;
+                    }
+                    dvr.setPerfDiagnosticsEnabled(on);
+                });
         refreshAdvancedUi();
     }
 
@@ -1632,6 +1651,10 @@ public class Camera360TabBuilder {
         renderSegment.setInteractionEnabled(!locked);
         fastReadSegment.syncVisualWithoutCommit(dvr.isCameraFastReadEnabled());
         fastReadSegment.setInteractionEnabled(!(dvr.isRecording() || recordStartPending));
+        if (perfDiagSegment != null) {
+            perfDiagSegment.syncVisualWithoutCommit(dvr.isPerfDiagnosticsEnabled());
+            perfDiagSegment.setInteractionEnabled(!(dvr.isRecording() || recordStartPending));
+        }
         int mask = dvr.getUsbCamMask();
         int accent = themeColor(R.color.oemAccent);
         for (int cam = 0; cam < camChips.length; cam++) {
