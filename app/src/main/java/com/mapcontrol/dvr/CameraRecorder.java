@@ -6,6 +6,7 @@
 // birakilmaz; kayit olaylari DiagJournal'a ve USB bellekteki kayit-gunlugu.txt'ye yazilir.
 // 2026-12-09 (arac): On + Arka Ultra/Ultra+ kopya yolundan da kaydedilir (RecMode.requiresZeroCopy);
 // donanimsal kodlayici ve dogal cozunurluk denetimi aynen kalir, 4 kamera Ultra dogrudan okuma yolu ister.
+// 2026-12-09 (arac): kayit oturumu performans gunlugu eklendi (RecDiagnostics; RecDiagLogWriter 5 MB x 5 donen dosya).
 // Temel: MapControl (c) Berk Pekatik, Apache License 2.0; orijinal telif ve lisans bildirimleri korundu.
 package com.mapcontrol.dvr;
 
@@ -20,10 +21,7 @@ import android.util.Log;
 import android.view.Surface;
 
 import java.io.File;
-import java.io.FileOutputStream;
-import java.io.IOException;
 import java.nio.ByteBuffer;
-import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
@@ -70,7 +68,6 @@ public class CameraRecorder {
     static final long FIRST_OUTPUT_TIMEOUT_MS = 12_000;
     /** USB bellekteki kayit gunlugu (aracta logcat ~10 dk'da doner; neden bellekle tasinir). */
     static final String USB_LOG_NAME = "kayit-gunlugu.txt";
-    static final long USB_LOG_MAX_BYTES = 64 * 1024;
 
     /** Kayda gomulecek satirlar: [tarih-saat, hiz]. Null donerse yazi yazilmaz. */
     public interface OverlayProvider {
@@ -128,6 +125,8 @@ public class CameraRecorder {
     private volatile File outFile;
     /** USB kayitlarinda olaylar kayit klasorundeki {@link #USB_LOG_NAME} dosyasina da yazilir. */
     private volatile boolean usbLog;
+    /** Performans gunlugu (RecDiagnostics); Gelismis ayarlardan gelir, varsayilan acik. */
+    private volatile boolean perfDiag = true;
     /** Bu kayit icin sabitlenen gunluk hedefi: start()'ta usbLog'dan kopyalanir (kapanan eski worker karismasin). */
     private volatile boolean sessionLog;
     private final ExecutorService logExec = Executors.newSingleThreadExecutor(r -> {
@@ -135,6 +134,20 @@ public class CameraRecorder {
         t.setDaemon(true);
         return t;
     });
+    /** Aktif oturum tanisi; runRecording'de kurulur, finally'de temizlenir (null iken hic olcum yok). */
+    private volatile RecDiagnostics diag;
+    /** Donen kayit gunlugu; yalniz USB kayitlarinda (sessionLog) kurulur, dvr-log/dvr-record kullanir. */
+    private volatile RecDiagLogWriter diagLog;
+    /**
+     * END satirinin nedeni: durdu / hata / ilk-cikti-zaman-asimi / sifir-kopya-yok (baslangicta yol
+     * kurulamadi) / sifir-kopya-kesildi (kayit ortasinda dustu) / usb-cikarildi.
+     */
+    private volatile String endReason = "durdu";
+    /** Son ulasilan asama (END satirinda): kurulum / akis / eos. */
+    private volatile String stage = "kurulum";
+    private boolean firstOutNoted;
+    /** Tani surelerinin sifir noktasi (duragan saat SystemClock.uptimeMillis, ms). */
+    private long diagStartMs;
     private long startMs;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
@@ -145,6 +158,16 @@ public class CameraRecorder {
     /** true ise kayit olaylari kayit klasorundeki gunluk dosyasina da yazilir (USB kaynaklari). */
     public void setUsbLog(boolean enabled) {
         usbLog = enabled;
+    }
+
+    /** true ise kayit sirasinda performans ozetleri toplanir ve gunluk dosyasina yazilir. */
+    public void setPerfDiagnosticsEnabled(boolean enabled) {
+        perfDiag = enabled;
+    }
+
+    /** USB ayriliyor (DvrController): END satirina "usb-cikarildi" nedeni gecer. */
+    void noteEject() {
+        endReason = "usb-cikarildi";
     }
 
     public boolean isSeparateMode() {
@@ -279,6 +302,9 @@ public class CameraRecorder {
         abortedByZeroCopyLoss = false;
         pendingFiles = null;
         rotationsPending = 0;
+        endReason = "durdu";
+        stage = "kurulum";
+        firstOutNoted = false;
         synchronized (outFiles) {
             outFiles.clear();
         }
@@ -371,6 +397,10 @@ public class CameraRecorder {
         File pendingFile;
         /** Dosyadaki ilk ornegin zamani; her dosya 0'dan baslasin diye cikarilir. */
         long ptsBaseUs = -1;
+        /** Cikis sirasi (tani: SEGMENT satirinda cikis basina sayclar). */
+        int stream;
+        /** Su anki dosyanin acildigi an (duragan saat ms); tani kapaliyken 0. */
+        long openedMs;
     }
 
     private void runRecording(Listener listener) {
@@ -385,6 +415,18 @@ public class CameraRecorder {
             }
             return;
         }
+        // Tani nesneleri once kurulur; boylece "istendi" satiri da donen gunluk dosyasina duser.
+        // Tani sureleri duragan saatle olculur (aracin duvar saati ag saati gelince atlar); duvar
+        // saati yalniz satirlarin tarih damgasinda.
+        final long diagT0Ms = SystemClock.uptimeMillis();
+        diagStartMs = diagT0Ms;
+        final RecDiagnostics sessionDiag = perfDiag
+                ? new RecDiagnostics(diagT0Ms, System::currentTimeMillis, this::emitDiag) : null;
+        diag = sessionDiag;
+        diagLog = sessionLog ? new RecDiagLogWriter(dir, logExec, diagT0Ms, SystemClock::uptimeMillis,
+                sessionDiag != null ? () -> sessionDiag.rotateHeader(SystemClock.uptimeMillis()) : null,
+                () -> diagJournal("kayit gunlugu IO hatasiyla kapatildi")) : null;
+        engine.setRecDiagnostics(sessionDiag);
         hub.acquire(HUB_TAG, null);
         List<Sink> sinks = new ArrayList<>();
         boolean glPath = false;
@@ -485,6 +527,19 @@ public class CameraRecorder {
                     : ", mozaik " + recMode) + ")";
             Log.i(TAG, startedLine);
             note(startedLine);
+            stage = "akis";
+            if (diag != null) {
+                for (int i = 0; i < sinks.size(); i++) {
+                    sinks.get(i).stream = i;
+                }
+                boolean zeroCopy = engine.isZeroCopyActive();
+                emitDiag(diag.startLine(SystemClock.uptimeMillis(), activeCodec, recWidth, recHeight,
+                        bitrateFor(recWidth, recHeight) / 1000,
+                        separateMode ? "ayri." + java.util.Arrays.toString(recCams).replaceAll("[\\[\\] ]", "")
+                                : "mozaik." + recMode.name(),
+                        separateMode ? 1 : recMode.rows(), glPath, zeroCopy,
+                        zeroCopy ? "yok" : copyDemandSummary(), strictUltra, dir.getAbsolutePath()));
+            }
             if (listener != null) {
                 mainHandler.post(() -> listener.onStarted(startedFile));
             }
@@ -499,6 +554,13 @@ public class CameraRecorder {
         } catch (Exception e) {
             Log.w(TAG, "kayit hata", e);
             recording = false; // or. USB cikarildi: yazma hatasi kaydi bitirir
+            String msg = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+            // Bayraktan okunur: Zero-Copy dusunce motor kaydi keser, mesaj metnine bagli kalmasin.
+            endReason = "usb-cikarildi".equals(endReason) ? endReason
+                    : abortedByZeroCopyLoss ? "sifir-kopya-kesildi"
+                    : msg.contains("kare gelmedi") ? "ilk-cikti-zaman-asimi"
+                    : msg.contains("Zero-Copy") ? "sifir-kopya-yok" : "hata";
+            diagError("hata", e.getClass().getSimpleName() + ":" + msg);
             if (!stopping) {
                 note("hata " + e.getClass().getSimpleName() + ": " + e.getMessage());
                 postError(listener, "Kayit hatasi: " + e.getMessage());
@@ -514,6 +576,13 @@ public class CameraRecorder {
             releaseSinks(sinks);
             note("bitti baslayan=" + started + "/" + sinks.size() + ", yazilan=" + totalWrittenBytes + " bayt, motor="
                     + (engine.isEngineAlive() ? "canli" : "kapali") + ", " + engine.recordFaultSummary());
+            if (diag != null) {
+                emitDiag(diag.endLine(SystemClock.uptimeMillis(), endReason, stage, engine.isEngineAlive()));
+            }
+            // Yazici END satirini yazana kadar yasatilir; motor'a bagli tani hemen kaldirilir.
+            engine.setRecDiagnostics(null);
+            diag = null;
+            diagLog = null;
             hub.clearDemand(HUB_TAG);
             hub.release(HUB_TAG);
             if (worker == Thread.currentThread()) {
@@ -552,7 +621,40 @@ public class CameraRecorder {
         return sink;
     }
 
-    private static void releaseSinks(List<Sink> sinks) {
+    /**
+     * Kodlayicinin bildirdigi cikis biciminden kisaca ozet (tani: bicim=): mime, boyut ve bulunan
+     * sayisal alanlar. Bir alan yoksa ya da sayi degilse (aralik vb.) yazilmaz; hicbiri yoksa null.
+     */
+    static String formatSummary(MediaFormat f) {
+        if (f == null) return null;
+        StringBuilder sb = new StringBuilder(80);
+        String mime = f.getString(MediaFormat.KEY_MIME);
+        if (mime != null) sb.append(mime);
+        try {
+            if (f.containsKey(MediaFormat.KEY_WIDTH) && f.containsKey(MediaFormat.KEY_HEIGHT)) {
+                String size = f.getInteger(MediaFormat.KEY_WIDTH) + "x" + f.getInteger(MediaFormat.KEY_HEIGHT);
+                if (sb.length() > 0) sb.append(',');
+                sb.append(size);
+            }
+        } catch (Throwable ignored) {
+            // boyut sayi degil: yazilmaz
+        }
+        appendFormatKey(sb, "profil", f, MediaFormat.KEY_PROFILE);
+        appendFormatKey(sb, "seviye", f, MediaFormat.KEY_LEVEL);
+        appendFormatKey(sb, "bitHizi", f, MediaFormat.KEY_BIT_RATE);
+        appendFormatKey(sb, "kareHizi", f, MediaFormat.KEY_FRAME_RATE);
+        return sb.length() > 0 ? sb.toString() : null;
+    }
+
+    private static void appendFormatKey(StringBuilder sb, String name, MediaFormat f, String key) {
+        try {
+            if (f.containsKey(key)) sb.append(',').append(name).append(':').append(f.getInteger(key));
+        } catch (Throwable ignored) {
+            // alan sayi degil (or. aralik): yazilmaz
+        }
+    }
+
+    private void releaseSinks(List<Sink> sinks) {
         for (Sink sink : sinks) {
             // Muxer hic baslamadiysa dosya bostur (kodlayicidan kare gelmedi): 0 baytlik klip birakma.
             File file = sink.file;
@@ -570,18 +672,21 @@ public class CameraRecorder {
         return !muxerStarted && muxerCreated && lengthBytes == 0;
     }
 
-    private static void releaseSink(Sink sink) {
+    private void releaseSink(Sink sink) {
         try {
             if (sink.codec != null) {
                 sink.codec.stop();
             }
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            // Kapanis hatasi sessizce yutulur (klip bozulmus olabilir); taniya bildirilir.
+            diagError("codecStop", e.getClass().getSimpleName());
         }
         try {
             if (sink.codec != null) {
                 sink.codec.release();
             }
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            diagError("codecRelease", e.getClass().getSimpleName());
         }
         sink.codec = null;
         if (sink.inputSurface != null) {
@@ -593,7 +698,8 @@ public class CameraRecorder {
                 if (sink.muxerStarted) sink.muxer.stop();
                 sink.muxer.release();
             }
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            diagError("muxerKapatma", e.getClass().getSimpleName());
         }
         sink.muxer = null;
         sink.muxerStarted = false;
@@ -601,6 +707,7 @@ public class CameraRecorder {
 
     /** Bir sink'in hazir cikislarini muxer'a bosaltir. true: EOS tamamlandi. */
     private boolean drainSink(Sink sink, MediaCodec.BufferInfo info, long timeoutUs) {
+        RecDiagnostics dg = diag;
         int outIdx = sink.codec.dequeueOutputBuffer(info, timeoutUs);
         if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
             sink.outFormat = sink.codec.getOutputFormat();
@@ -623,7 +730,24 @@ public class CameraRecorder {
                 info.presentationTimeUs = Math.max(0, info.presentationTimeUs - sink.ptsBaseUs);
                 out.position(info.offset);
                 out.limit(info.offset + info.size);
+                long t0 = dg != null ? System.nanoTime() : 0;
                 sink.muxer.writeSampleData(sink.trackIndex, out, info);
+                if (dg != null) {
+                    long writeNs = System.nanoTime() - t0;
+                    dg.onWrite(sink.stream, writeNs, info.size, key);
+                    if (!firstOutNoted) {
+                        // Ilk cikti = ilk YAZILAN kare (kodlayicinin baslangic bilgisi tek basina cikis degil).
+                        firstOutNoted = true;
+                        dg.firstOutput(SystemClock.uptimeMillis() - diagStartMs);
+                        dg.outFormat(formatSummary(sink.outFormat));
+                    }
+                    if (writeNs >= RecDiagnostics.WRITE1000_NS) {
+                        String stall = dg.takeStallLine(SystemClock.uptimeMillis());
+                        if (stall != null) {
+                            emitDiag(stall);
+                        }
+                    }
+                }
                 totalWrittenBytes += info.size;
             }
             sink.codec.releaseOutputBuffer(outIdx, false);
@@ -649,25 +773,30 @@ public class CameraRecorder {
             sink.pendingFile = next.get(i);
             try {
                 sink.codec.setParameters(sync);
-            } catch (Exception ignored) {
+            } catch (Exception e) {
                 // Istek desteklenmezse periyodik anahtar kare (2 sn) bekleyecegiz.
+                diagError("anahtarKareIstek", e.getClass().getSimpleName());
             }
         }
     }
 
     private void switchMuxer(Sink sink) {
+        RecDiagnostics dg = diag;
         File next = sink.pendingFile;
         sink.pendingFile = null;
         File closed = sink.file;
+        long stopNs = dg != null ? System.nanoTime() : 0;
         try {
             if (sink.muxerStarted) sink.muxer.stop();
         } catch (Exception e) {
             Log.w(TAG, "segment kapatilamadi: " + closed, e);
+            diagError("muxerStop", e.getClass().getSimpleName());
         }
         try {
             sink.muxer.release();
         } catch (Exception ignored) {
         }
+        long openNs = dg != null ? System.nanoTime() : 0;
         sink.muxer = null;
         sink.muxerStarted = false;
         try {
@@ -680,6 +809,15 @@ public class CameraRecorder {
         sink.muxer.start();
         sink.muxerStarted = true;
         sink.ptsBaseUs = -1;
+        if (dg != null) {
+            // Kapatilan klibin suresi kendi acilisindan; kapatma/acma, kayit thread'ini bloklayan surelerdir.
+            long nowMs = SystemClock.uptimeMillis();
+            long openedAtMs = sink.openedMs != 0 ? sink.openedMs : diagStartMs;
+            sink.openedMs = nowMs;
+            emitDiag(dg.segment(nowMs, sink.stream, closed != null ? closed.getName() : "-",
+                    nowMs - openedAtMs, (openNs - stopNs) / 1_000_000L,
+                    (System.nanoTime() - openNs) / 1_000_000L));
+        }
         if (--rotationsPending <= 0) {
             List<File> files = pendingFiles;
             pendingFiles = null;
@@ -699,6 +837,7 @@ public class CameraRecorder {
         long timeoutUs = sinks.size() > 1 ? 2_500 : 10_000;
         long firstOutputDeadline = SystemClock.uptimeMillis() + FIRST_OUTPUT_TIMEOUT_MS;
         while (recording) {
+            pumpDiag();
             maybeStartRotation(sinks);
             for (Sink sink : sinks) {
                 drainSink(sink, info, timeoutUs);
@@ -713,8 +852,10 @@ public class CameraRecorder {
                 sink.eosQueued = true;
             } catch (Exception e) {
                 sink.eosDone = true;
+                diagError("codecEos", e.getClass().getSimpleName());
             }
         }
+        stage = "eos";
         drainUntilEos(sinks, info);
     }
 
@@ -747,6 +888,7 @@ public class CameraRecorder {
         long nextFrameUs = System.nanoTime() / 1000;
         long firstOutputDeadline = SystemClock.uptimeMillis() + FIRST_OUTPUT_TIMEOUT_MS;
         while (recording) {
+            pumpDiag();
             long nowUs = System.nanoTime() / 1000;
             if (nowUs >= nextFrameUs) {
                 long nowMs = SystemClock.uptimeMillis();
@@ -789,6 +931,7 @@ public class CameraRecorder {
                     }
                 });
                 long ptsUs = frameIndex * 1_000_000L / FPS;
+                boolean submitted = false;
                 for (int i = 0; i < sinks.size(); i++) {
                     if (inIdx[i] < 0) continue;
                     Sink sink = sinks.get(i);
@@ -803,6 +946,7 @@ public class CameraRecorder {
                             in.put(src);
                         }
                         size = Math.min(in.capacity(), frameBytes);
+                        submitted = true;
                     }
                     sink.codec.queueInputBuffer(inIdx[i], 0, size, ptsUs, 0);
                 }
@@ -810,6 +954,11 @@ public class CameraRecorder {
                 nextFrameUs += 1_000_000L / FPS;
                 if (nextFrameUs < nowUs - 1_000_000L) {
                     nextFrameUs = nowUs; // cok geri kaldik, tempo sifirla
+                }
+                if (submitted) {
+                    RecDiagnostics dg = diag;
+                    // CPU yolunda "cizim" = kodlayiciya verilen kare (cizim/swap suresi yok); dusen dogru sayilsin.
+                    if (dg != null) dg.onRecord(0, 0, 0, 0, 0, 0, false);
                 }
             }
             maybeStartRotation(sinks);
@@ -822,6 +971,7 @@ public class CameraRecorder {
         if (frameIndex == 0) {
             return; // hic kare yok, EOS cikisi beklenmez
         }
+        stage = "eos";
         long ptsUs = frameIndex * 1_000_000L / FPS;
         long deadline = SystemClock.uptimeMillis() + EOS_TIMEOUT_MS;
         while (SystemClock.uptimeMillis() < deadline) {
@@ -879,36 +1029,88 @@ public class CameraRecorder {
                 + ", " + engine.recordFaultSummary() + ")");
     }
 
-    /** Olayi kalici gunluge (DiagJournal) ve USB kayitlarinda bellekteki gunluk dosyasina yazirir; firlatmaz. */
+    /** Olayi kalici gunluge (DiagJournal) ve USB kayitlarinda donen gunluk dosyasina yazirir; firlatmaz. */
     private void note(String msg) {
         try {
             com.mapcontrol.util.DiagJournal.event("kamera", msg);
         } catch (Throwable ignored) {
         }
-        final File dir = outDir;
-        if (!sessionLog || dir == null) {
+        if (!sessionLog) {
             return;
         }
         final String line = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(new Date())
                 + " " + msg.replace('\n', ' ');
+        final RecDiagLogWriter w = diagLog;
+        if (w != null) {
+            w.line(line, true);
+        }
+    }
+
+    /** Tani satiri (START/STALL/ERROR/SEGMENT/END): DiagJournal'a ve USB kaydinda gunluk dosyasina; firlatmaz. */
+    private void emitDiag(String line) {
+        if (line == null) {
+            return;
+        }
+        diagJournal(line);
+        RecDiagLogWriter w = diagLog;
+        if (w != null) {
+            w.line(line, true);
+        }
+    }
+
+    private static void diagJournal(String msg) {
         try {
-            logExec.execute(() -> appendUsbLog(dir, line));
+            com.mapcontrol.util.DiagJournal.event("kamera", msg);
         } catch (Throwable ignored) {
         }
     }
 
-    private static void appendUsbLog(File dir, String line) {
-        try {
-            File f = new File(dir, USB_LOG_NAME);
-            if (f.length() > USB_LOG_MAX_BYTES) {
-                f.delete(); // sinir asildi: gecmis feda, gunlugun surekli yazilmasi onemli
-            }
-            try (FileOutputStream out = new FileOutputStream(f, true)) {
-                out.write((line + "\n").getBytes(StandardCharsets.UTF_8));
-            }
-        } catch (IOException | RuntimeException ignored) {
-            // gunluk kaydin kendisini bozamaz
+    /** Taniye hata bildirir (codec/muxer); tani kapaliyken hicbir sey yapmaz. */
+    private void diagError(String key, String message) {
+        RecDiagnostics dg = diag;
+        if (dg != null) {
+            dg.error(SystemClock.uptimeMillis(), key, message);
         }
+    }
+
+    /**
+     * Dongu ucu (dvr-record): PERF vakti geldiyse satiri kuyruklar (opsiyonel), RES vakti geldiyse
+     * orneklemeyi dvr-log'a birakir. Dosya yoksa (ic bellek kaydi) ya da yazici kapaliysa bir sey yapmaz.
+     */
+    private void pumpDiag() {
+        RecDiagnostics dg = diag;
+        if (dg == null) {
+            return;
+        }
+        int due = dg.tick(SystemClock.uptimeMillis());
+        if (due == 0) {
+            return;
+        }
+        RecDiagLogWriter w = diagLog;
+        if (w == null || w.isDisabled()) {
+            return;
+        }
+        if ((due & 1) != 0) {
+            w.line(dg.perfLine(SystemClock.uptimeMillis()), false);
+        }
+        if ((due & 2) != 0) {
+            try {
+                logExec.execute(() -> w.writeRes(SystemClock.uptimeMillis()));
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    /** START icin kamera basina kopya talebi: tam/yarim/yok (mozaik ve ayri kayitta ayni sira). */
+    private String copyDemandSummary() {
+        StringBuilder sb = new StringBuilder(CameraHub.CAM_COUNT * 6);
+        for (int cam = 0; cam < CameraHub.CAM_COUNT; cam++) {
+            if (cam > 0) sb.append('-');
+            int m = RecMode.recordCopyMode(contains(recCams, cam), separateMode,
+                    recHeight, hub.getFrameHeight(cam), recMode.rows());
+            sb.append(m == HabNative.COPY_FULL ? "tam" : m == HabNative.COPY_HALF ? "yarim" : "yok");
+        }
+        return sb.toString();
     }
 
     private void postError(Listener listener, String msg) {

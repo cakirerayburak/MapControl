@@ -4,6 +4,7 @@
 // cizilmez/kopyalanmaz; ayri kayit davranisi aynen korunur).
 // 2026-12-09 (arac): kayit cizim saglik sayaclari eklendi (isEngineAlive / recordFaultSummary); kodlayici
 // kare vermediginde CameraRecorder hata mesajinda hangi baglantinin koptugu okunur.
+// 2026-12-09 (arac): kayit oturumu tanisi (RecDiagnostics) baglandi; kamera karesi, cizim/swap suresi ve tazelik bildirilir.
 // Temel: MapControl (c) Berk Pekatik, Apache License 2.0; orijinal telif ve lisans bildirimleri korundu.
 package com.mapcontrol.dvr;
 
@@ -217,6 +218,8 @@ public final class CameraGlEngine implements CameraHub.FrameListener {
     private volatile int recMakeCurrentFail;
     private volatile int recSwapFail;
     private volatile int recLastEglError;
+    /** Aktif oturum tanisi; CameraRecorder kayit boyunca baglar, bitince kaldirir (null: olcum yok). */
+    private volatile RecDiagnostics recDiag;
 
     // lock ile korunur
     private Thread thread;
@@ -287,6 +290,20 @@ public final class CameraGlEngine implements CameraHub.FrameListener {
     private long recordFrameIndex;
     private long lastOverlayMs;
     private volatile boolean zeroCopy;
+    /**
+     * Tani icin kare sayaci: frameCounts her sn sifirlandigindan tazelik olcumune uymaz; bu ayri sayac
+     * kayit boyunca surekli artar. Yalniz motor thread'i degistirir.
+     */
+    private final int[] recCounts = new int[CAM_COUNT];
+    private final int[] prevRecCounts = new int[CAM_COUNT];
+    private long recDrawAccNs;
+    private long recSwapAccNs;
+    private long lastRecDrawNs;
+
+    /** Kayit oturumu tanisini baglar/kaldirir (CameraRecorder); null iken sicak yolda hic is yok. */
+    void setRecDiagnostics(RecDiagnostics d) {
+        recDiag = d;
+    }
 
     /** Zero-Copy (EGLImage) yolu su an etkin mi. */
     public boolean isZeroCopyActive() {
@@ -532,6 +549,10 @@ public final class CameraGlEngine implements CameraHub.FrameListener {
 
     @Override
     public void onFrame(int cam) {
+        RecDiagnostics d = recDiag;
+        if (d != null) {
+            d.onCamFrame(cam, System.nanoTime()); // oturum kamera fps'i; onizlemeden bagimsiz
+        }
         // Buyuk modda yalnizca gosterilen kamera yeniden cizim gerektirir (kayit sirasinda
         // diger kameralar da kare uretir; kayit kendi temposuyla cizilir).
         int big = bigCam;
@@ -611,6 +632,10 @@ public final class CameraGlEngine implements CameraHub.FrameListener {
         } catch (Throwable t) {
             failed = true;
             Log.e(TAG, "GL motoru durdu", t);
+            RecDiagnostics d = recDiag;
+            if (d != null) {
+                d.error(SystemClock.uptimeMillis(), "glMotor", t.getClass().getSimpleName());
+            }
         } finally {
             teardown();
             synchronized (lock) {
@@ -1000,6 +1025,12 @@ public final class CameraGlEngine implements CameraHub.FrameListener {
         nextRecordNs = recordStartNs;
         recordFrameIndex = 0;
         lastOverlayMs = 0;
+        for (int i = 0; i < CAM_COUNT; i++) {
+            prevRecCounts[i] = recCounts[i]; // ilk kayit karesi: kayit baslangicindan beri gelen kare taze
+        }
+        recDrawAccNs = 0;
+        recSwapAccNs = 0;
+        lastRecDrawNs = 0;
         recDrawTotal = 0;
         recMakeCurrentFail = 0;
         recSwapFail = 0;
@@ -1095,6 +1126,10 @@ public final class CameraGlEngine implements CameraHub.FrameListener {
                 }
                 long v = HabNative.zcAcquire(cam);
                 if (v < 0) {
+                    RecDiagnostics d = recDiag;
+                    if (d != null) {
+                        d.error(SystemClock.uptimeMillis(), "zcAcquire", "kamera=" + cam);
+                    }
                     disableZeroCopy();
                     return updateTextures();
                 }
@@ -1106,6 +1141,7 @@ public final class CameraGlEngine implements CameraHub.FrameListener {
                 if (((v >>> 32) & 1L) != 0) {
                     fresh = true;
                     frameCounts[cam]++;
+                    if (recDiag != null) recCounts[cam]++;
                 }
             } else {
                 uploadFresh = false;
@@ -1113,6 +1149,7 @@ public final class CameraGlEngine implements CameraHub.FrameListener {
                 if (uploadFresh) {
                     fresh = true;
                     frameCounts[cam]++;
+                    if (recDiag != null) recCounts[cam]++;
                 }
             }
         }
@@ -1213,6 +1250,14 @@ public final class CameraGlEngine implements CameraHub.FrameListener {
 
     private void drawRecord() {
         RecordConfig r = record;
+        RecDiagnostics d = recDiag;
+        boolean diag = d != null; // tani kapaliyken hic saat okunmaz
+        long entryNs = diag ? System.nanoTime() : 0;
+        long sincePrevNs = lastRecDrawNs != 0 ? entryNs - lastRecDrawNs : 0;
+        if (diag) {
+            lastRecDrawNs = entryNs;
+        }
+        int freshMask = diag ? recFreshMask(r) : 0;
         long nowMs = SystemClock.uptimeMillis();
         if (nowMs - lastOverlayMs >= OVERLAY_REFRESH_MS) {
             lastOverlayMs = nowMs;
@@ -1226,6 +1271,8 @@ public final class CameraGlEngine implements CameraHub.FrameListener {
                     r.separate ? r.height / 28f : RecMode.recordInfoPx(r.height, r.rows));
         }
         long ptsNs = recordStartNs + recordFrameIndex * RECORD_FRAME_NS;
+        recDrawAccNs = 0;
+        recSwapAccNs = 0;
         if (r.separate) {
             for (int i = 0; i < recordEgl.length && i < r.cams.length; i++) {
                 renderRecordTarget(r, i, r.cams[i], ptsNs);
@@ -1234,19 +1281,55 @@ public final class CameraGlEngine implements CameraHub.FrameListener {
             renderRecordTarget(r, 0, -1, ptsNs);
         }
         recordFrameIndex++;
+        boolean tempoReset = false;
         nextRecordNs += RECORD_FRAME_NS;
         long nowNs = System.nanoTime();
         if (nextRecordNs < nowNs - 1_000_000_000L) {
             nextRecordNs = nowNs; // cok geri kaldik, tempo sifirla
+            tempoReset = true;
         }
+        if (diag) {
+            // Oturum basina tek kayit kare kaydi; ayri kayitta cizim/swap sureleri tum hedeflerin toplami,
+            // tazelik kayda giren tum kameralarin birligi. Gecikme: planlanan zamana gore.
+            d.onRecord(recDrawAccNs, recSwapAccNs, freshMask, recLiveMask(r), sincePrevNs,
+                    Math.max(0, entryNs - nextRecordNs), tempoReset);
+        }
+    }
+
+    /** Kayda giren kameralarda son kayit karesinden beri yeni kare gelenler (bit i = kamera i). */
+    private int recFreshMask(RecordConfig r) {
+        int mask = 0;
+        for (int cam : r.cams) {
+            if (recCounts[cam] != prevRecCounts[cam]) {
+                mask |= 1 << cam;
+            }
+            prevRecCounts[cam] = recCounts[cam];
+        }
+        return mask;
+    }
+
+    /** Kayda giren ve canli kameralarin maskesi; tazelik yalnizca bunlar icin anlamlidir. */
+    private int recLiveMask(RecordConfig r) {
+        int mask = 0;
+        for (int cam : r.cams) {
+            if (hub.getState(cam) == CameraHub.STATE_LIVE) {
+                mask |= 1 << cam;
+            }
+        }
+        return mask;
     }
 
     /** cam >= 0: ayri kayit (surfaceIdx yuzeyine o kamera); cam < 0: mozaik (tek yuzey). */
     private void renderRecordTarget(RecordConfig r, int surfaceIdx, int cam, long ptsNs) {
+        RecDiagnostics d = recDiag;
+        long t0 = d != null ? System.nanoTime() : 0;
         EGLSurface surface = recordEgl[surfaceIdx];
         if (surface == null || !egl.makeCurrent(surface)) {
             recMakeCurrentFail++;
             recLastEglError = EGL14.eglGetError();
+            if (d != null) {
+                d.error(SystemClock.uptimeMillis(), "makeCurrent", "egl=0x" + Integer.toHexString(recLastEglError));
+            }
             return;
         }
         int w = r.width, h = r.height;
@@ -1278,9 +1361,18 @@ public final class CameraGlEngine implements CameraHub.FrameListener {
         }
         drawSprite(infoSprite, pad, h - infoSprite.h - pad, w, h);
         egl.setPresentationTime(surface, ptsNs);
-        if (!egl.swap(surface)) {
+        long tSwap = d != null ? System.nanoTime() : 0;
+        boolean swapped = egl.swap(surface);
+        if (d != null) {
+            recDrawAccNs += tSwap - t0;
+            recSwapAccNs += System.nanoTime() - tSwap;
+        }
+        if (!swapped) {
             recSwapFail++;
             recLastEglError = EGL14.eglGetError();
+            if (d != null) {
+                d.error(SystemClock.uptimeMillis(), "swap", "egl=0x" + Integer.toHexString(recLastEglError));
+            }
             Log.w(TAG, "encoder yuzeyine yazilamadi (egl=0x" + Integer.toHexString(recLastEglError) + ")");
         } else {
             recDrawTotal++;
