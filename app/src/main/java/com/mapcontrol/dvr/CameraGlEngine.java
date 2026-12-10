@@ -5,6 +5,7 @@
 // 2026-12-09 (arac): kayit cizim saglik sayaclari eklendi (isEngineAlive / recordFaultSummary); kodlayici
 // kare vermediginde CameraRecorder hata mesajinda hangi baglantinin koptugu okunur.
 // 2026-12-09 (arac): kayit oturumu tanisi (RecDiagnostics) baglandi; kamera karesi, cizim/swap suresi ve tazelik bildirilir.
+// 2026-12-10 (arac): resetRecordFaultCounters eklendi; cizim saglik sayaclari her kayit basinda sifirlanir.
 // Temel: MapControl (c) Berk Pekatik, Apache License 2.0; orijinal telif ve lisans bildirimleri korundu.
 package com.mapcontrol.dvr;
 
@@ -1031,10 +1032,7 @@ public final class CameraGlEngine implements CameraHub.FrameListener {
         recDrawAccNs = 0;
         recSwapAccNs = 0;
         lastRecDrawNs = 0;
-        recDrawTotal = 0;
-        recMakeCurrentFail = 0;
-        recSwapFail = 0;
-        recLastEglError = 0;
+        resetRecordFaultCounters();
         float labelPx = RecMode.recordLabelPx(cfg.height, cfg.separate ? 1 : cfg.rows, cfg.separate);
         for (int i = 0; i < CAM_COUNT; i++) {
             String label = cfg.labels != null && i < cfg.labels.length ? cfg.labels[i] : "";
@@ -1110,6 +1108,14 @@ public final class CameraGlEngine implements CameraHub.FrameListener {
                 ? " (egl=0x" + Integer.toHexString(recLastEglError) + ")" : "";
         return "cizim=" + recDrawTotal + ", makeCurrent hatasi=" + recMakeCurrentFail
                 + ", swap hatasi=" + recSwapFail + eglErr;
+    }
+
+    /** Cizim saglik sayaclari her kayit basinda sifirlanir; CPU yolundaki kayitta onceki oturum okunmaz. */
+    public void resetRecordFaultCounters() {
+        recDrawTotal = 0;
+        recMakeCurrentFail = 0;
+        recSwapFail = 0;
+        recLastEglError = 0;
     }
 
     /** true: en az bir kamerada yeni kare. */

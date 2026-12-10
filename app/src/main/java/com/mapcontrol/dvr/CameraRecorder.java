@@ -7,6 +7,8 @@
 // 2026-12-09 (arac): On + Arka Ultra/Ultra+ kopya yolundan da kaydedilir (RecMode.requiresZeroCopy);
 // donanimsal kodlayici ve dogal cozunurluk denetimi aynen kalir, 4 kamera Ultra dogrudan okuma yolu ister.
 // 2026-12-09 (arac): kayit oturumu performans gunlugu eklendi (RecDiagnostics; RecDiagLogWriter 5 MB x 5 donen dosya).
+// 2026-12-10 (arac): ilk kare denetimi ve bos klip temizligi muxer'in baslamasina degil dosyaya YAZILAN kareye bakar;
+// cizim saglik sayaclari her kayit basinda sifirlanir (CPU yolunda onceki kaydin degeri okunmaz).
 // Temel: MapControl (c) Berk Pekatik, Apache License 2.0; orijinal telif ve lisans bildirimleri korundu.
 package com.mapcontrol.dvr;
 
@@ -64,10 +66,12 @@ public class CameraRecorder {
     public static final String ID_TAG = "_id_";
     private static final long OVERLAY_REFRESH_MS = 250;
     private static final long EOS_TIMEOUT_MS = 3000;
-    /** Muxer (ilk kodlayici ciktisi) bu sure icinde baslamazsa kayit hataya duser. */
+    /** Muxer'a bu sure icinde ilk kare yazilmazsa kayit hataya duser. */
     static final long FIRST_OUTPUT_TIMEOUT_MS = 12_000;
     /** USB bellekteki kayit gunlugu (aracta logcat ~10 dk'da doner; neden bellekle tasinir). */
     static final String USB_LOG_NAME = "kayit-gunlugu.txt";
+    /** Kare yazilmamis klip bu kadar ya da daha kucukse silinir (boyle dosyada muxer basligi disinda veri olmaz). */
+    static final long EMPTY_CLIP_MAX_BYTES = 64L * 1024;
 
     /** Kayda gomulecek satirlar: [tarih-saat, hiz]. Null donerse yazi yazilmaz. */
     public interface OverlayProvider {
@@ -288,6 +292,7 @@ public class CameraRecorder {
             return;
         }
         sessionLog = usbLog;
+        engine.resetRecordFaultCounters(); // "bitti" satiri bu kaydin cizim sayaclariyla yazsin
         recWidth = width;
         recHeight = height;
         separateMode = separate;
@@ -401,6 +406,8 @@ public class CameraRecorder {
         int stream;
         /** Su anki dosyanin acildigi an (duragan saat ms); tani kapaliyken 0. */
         long openedMs;
+        /** Su anki dosyaya muxer'a en az bir kare yazildi mi (ilk cikti denetimi ve bos klip temizligi buna bakar). */
+        boolean wroteSample;
     }
 
     private void runRecording(Listener listener) {
@@ -570,11 +577,14 @@ public class CameraRecorder {
                 engine.stopRecording();
             }
             int started = 0;
+            int wrote = 0;
             for (Sink sink : sinks) {
                 if (sink.muxerStarted) started++;
+                if (sink.wroteSample) wrote++;
             }
             releaseSinks(sinks);
-            note("bitti baslayan=" + started + "/" + sinks.size() + ", yazilan=" + totalWrittenBytes + " bayt, motor="
+            note("bitti baslayan=" + started + "/" + sinks.size() + ", yazan=" + wrote + "/" + sinks.size()
+                    + ", yazilan=" + totalWrittenBytes + " bayt, motor="
                     + (engine.isEngineAlive() ? "canli" : "kapali") + ", " + engine.recordFaultSummary());
             if (diag != null) {
                 emitDiag(diag.endLine(SystemClock.uptimeMillis(), endReason, stage, engine.isEngineAlive()));
@@ -656,20 +666,20 @@ public class CameraRecorder {
 
     private void releaseSinks(List<Sink> sinks) {
         for (Sink sink : sinks) {
-            // Muxer hic baslamadiysa dosya bostur (kodlayicidan kare gelmedi): 0 baytlik klip birakma.
+            // Kare yazilmamissa dosya bostur (muxer basligi disinda veri olmaz): bos klip birakma.
             File file = sink.file;
             boolean muxerCreated = sink.muxer != null;
-            boolean muxerStarted = sink.muxerStarted;
+            boolean wrote = sink.wroteSample;
             releaseSink(sink);
-            if (file != null && isEmptyUnstartedClip(muxerStarted, muxerCreated, file.length())) {
+            if (file != null && isEmptyUnwrittenClip(wrote, muxerCreated, file.length())) {
                 file.delete();
             }
         }
     }
 
-    /** Baslamamis (0 bayt) klip silinsin mi: yalniz muxer kurulup hic baslamamis ve dosya hala bossa. */
-    static boolean isEmptyUnstartedClip(boolean muxerStarted, boolean muxerCreated, long lengthBytes) {
-        return !muxerStarted && muxerCreated && lengthBytes == 0;
+    /** Kare yazilmamis klip silinsin mi: muxer kurulmus, hic kare yazilmamis ve dosya buyuk degil. */
+    static boolean isEmptyUnwrittenClip(boolean wroteSample, boolean muxerCreated, long lengthBytes) {
+        return !wroteSample && muxerCreated && lengthBytes <= EMPTY_CLIP_MAX_BYTES;
     }
 
     private void releaseSink(Sink sink) {
@@ -732,6 +742,7 @@ public class CameraRecorder {
                 out.limit(info.offset + info.size);
                 long t0 = dg != null ? System.nanoTime() : 0;
                 sink.muxer.writeSampleData(sink.trackIndex, out, info);
+                sink.wroteSample = true;
                 if (dg != null) {
                     long writeNs = System.nanoTime() - t0;
                     dg.onWrite(sink.stream, writeNs, info.size, key);
@@ -805,6 +816,7 @@ public class CameraRecorder {
             throw new IllegalStateException("Yeni klip acilamadi: " + next.getName(), e);
         }
         sink.file = next;
+        sink.wroteSample = false; // yeni dosyada henuz kare yok (acilis yarida kalirsa bos klip silinir)
         sink.trackIndex = sink.muxer.addTrack(sink.outFormat);
         sink.muxer.start();
         sink.muxerStarted = true;
@@ -1010,15 +1022,16 @@ public class CameraRecorder {
     }
 
     /**
-     * Ilk cikti denetimi: sure dolmus ve hicbir muxer baslamamissa (kodlayici kare vermedi) kaydi nedeniyle
-     * bitirir; "kayit suruyor" gorunup 0 baytlik dosya kalmasin.
+     * Ilk cikti denetimi: sure dolmus ve hicbir dosyaya kare yazilmamissa (kodlayici kare vermedi) kaydi
+     * nedeniyle bitirir; "kayit suruyor" gorunup bos dosya kalmasin. Olcut muxer'in baslamasi degil,
+     * dosyaya yazilan ilk karedir.
      */
     private void checkFirstOutput(List<Sink> sinks, long deadlineMs, String path) {
         if (SystemClock.uptimeMillis() < deadlineMs) {
             return;
         }
         for (Sink sink : sinks) {
-            if (sink.muxerStarted) return;
+            if (sink.wroteSample) return;
         }
         Sink s0 = sinks.isEmpty() ? null : sinks.get(0);
         throw new IllegalStateException("Kodlayicidan " + (FIRST_OUTPUT_TIMEOUT_MS / 1000)

@@ -1,5 +1,6 @@
 // Degisiklik (MapControl fork, Eray Burak ÇAKIR, 2026-12): FRONT_REAR kayit modu isinden once
 // mevcut CameraRecorder/DvrController davranisini sabitleyen karakterizasyon testleri eklendi.
+// 2026-12-10 (arac): bos klip temizligi "muxer basladi" degil "kare yazildi" olcutune baglandi.
 // Temel: MapControl (c) Berk Pekatik, Apache License 2.0; orijinal telif ve lisans bildirimleri korundu.
 // Bu dosya Apache License 2.0 kosullarina uygun olarak dagitilir; tam metin kok dizindeki LICENSE dosyasindadir.
 package com.mapcontrol.dvr;
@@ -113,16 +114,17 @@ public class CameraRecorderCharacterizationTest {
         assertArrayEquals(new int[]{0, 2}, DvrController.camsOf(0b0101));
     }
 
-    /** 2026-12-09 (arac): kodlayicidan kare gelmeyen kayit 0 baytlik klip birakmamali. */
+    /** 2026-12-09 (arac): kodlayicidan kare gelmeyen kayit bos klip birakmamali. */
     @Test
-    public void bosBaslamamisKlip_yalnizBosVeBaslamamisOlanSilinir() {
-        // muxer kurulmus, hic baslamamis, dosya bos -> sil
-        assertTrue(CameraRecorder.isEmptyUnstartedClip(false, true, 0));
-        // muxer baslamis (icerik yazilmis olabilir) -> silme
-        assertFalse(CameraRecorder.isEmptyUnstartedClip(true, true, 0));
+    public void bosKlip_yalnizKareYazilmamisOlanSilinir() {
+        // muxer kurulmus, kare yazilmamis, dosya bossa -> sil (muxer baslamis olsa bile)
+        assertTrue(CameraRecorder.isEmptyUnwrittenClip(false, true, 0));
+        assertTrue(CameraRecorder.isEmptyUnwrittenClip(false, true, 108));
+        // kare yazilmis (icerik var) -> silme
+        assertFalse(CameraRecorder.isEmptyUnwrittenClip(true, true, 0));
         // muxer kurulamamis (dosyayi biz acmadik) -> silme
-        assertFalse(CameraRecorder.isEmptyUnstartedClip(false, false, 0));
-        // dosyada veri var -> silme
-        assertFalse(CameraRecorder.isEmptyUnstartedClip(false, true, 1));
+        assertFalse(CameraRecorder.isEmptyUnwrittenClip(false, false, 0));
+        // kare yazilmamis ama dosyada beklenmedik veri var -> silme
+        assertFalse(CameraRecorder.isEmptyUnwrittenClip(false, true, CameraRecorder.EMPTY_CLIP_MAX_BYTES + 1));
     }
 }

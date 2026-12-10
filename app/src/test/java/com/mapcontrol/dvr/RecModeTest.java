@@ -1,5 +1,6 @@
 // Degisiklik (MapControl fork, Eray Burak ÇAKIR, 2026-12): RecMode enum'u icin birim testler
 // (maske, satir, kamera listesi, cozunurluk tablolari, arac ici cozunurluk, isimden cozumleme).
+// 2026-12-09 (arac): requiresZeroCopy testleri eklendi (On + Arka Ultra kopya yolundan kaydeder, 4 kamera ister).
 // Temel: MapControl (c) Berk Pekatik, Apache License 2.0; orijinal telif ve lisans bildirimleri korundu.
 // Bu dosya Apache License 2.0 kosullarina uygun olarak dagitilir; tam metin kok dizindeki LICENSE dosyasindadir.
 package com.mapcontrol.dvr;
