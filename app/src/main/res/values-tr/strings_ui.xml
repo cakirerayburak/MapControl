@@ -3,6 +3,7 @@
      (On + Arka, Ultra, Ultra+) dizeleri eklendi; hesap/katalog adresleri (adbauth.frostnav.com, frostnav.com)
      resmi derlemeyle ayni olacak sekilde guncellendi.
      2026-12-09: "Performans gunlugu" anahtari dizeleri eklendi (camera360_adv_perf_diag*).
+     2026-12-12: performans gunlugu yardim metnine sistem-gunlugu.txt cumlesi eklendi.
      Temel: MapControl (c) Berk Pekatik, Apache License 2.0; orijinal telif ve lisans bildirimleri korundu. -->
 <resources>
     <string name="common_on">Açık</string>
@@ -1313,7 +1314,7 @@
     <string name="camera360_adv_fast_read">Kamera hızlı okuma</string>
     <string name="camera360_adv_fast_read_help">Önbellekli kamera tamponu. Değiştirince kameralar yeniden başlar.</string>
     <string name="camera360_adv_perf_diag">Performans günlüğü</string>
-    <string name="camera360_adv_perf_diag_help_yes">Kayıt sırasında her 10 saniyede bir kısa performans özeti, kliplerin yanındaki kayit-gunlugu.txt dosyasına yazılır.</string>
+    <string name="camera360_adv_perf_diag_help_yes">Kayıt sırasında her 10 saniyede bir kısa performans özeti, kliplerin yanındaki kayit-gunlugu.txt dosyasına yazılır. Ayrıca 2 dakikada bir bütün sistemin yükü, aynı yerdeki sistem-gunlugu.txt dosyasına yazılır.</string>
     <string name="camera360_adv_perf_diag_help_no">Yalnızca başlama, hata ve bitiş olayları yazılır.</string>
     <string name="overlay_permission_settings_unavailable">Bu araçta üstte gösterme izni ekranı bulunmuyor. İzni araç kurulumundan etkinleştirin.</string>
 </resources>

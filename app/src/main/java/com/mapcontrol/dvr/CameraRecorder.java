@@ -9,6 +9,8 @@
 // 2026-12-09 (arac): kayit oturumu performans gunlugu eklendi (RecDiagnostics; RecDiagLogWriter 5 MB x 5 donen dosya).
 // 2026-12-10 (arac): ilk kare denetimi ve bos klip temizligi muxer'in baslamasina degil dosyaya YAZILAN kareye bakar;
 // cizim saglik sayaclari her kayit basinda sifirlanir (CPU yolunda onceki kaydin degeri okunmaz).
+// 2026-12-12 (arac): sistem yuku gunlugu eklendi (SystemLoadLogWriter; sistem-gunlugu.txt, ~120 sn'de bir tum
+// sistem ornegi, yalniz USB kaydinda ve Performans gunlugu acikken; ilk gunlugun bicimi ve davranisi aynen kalir).
 // Temel: MapControl (c) Berk Pekatik, Apache License 2.0; orijinal telif ve lisans bildirimleri korundu.
 package com.mapcontrol.dvr;
 
@@ -70,6 +72,8 @@ public class CameraRecorder {
     static final long FIRST_OUTPUT_TIMEOUT_MS = 12_000;
     /** USB bellekteki kayit gunlugu (aracta logcat ~10 dk'da doner; neden bellekle tasinir). */
     static final String USB_LOG_NAME = "kayit-gunlugu.txt";
+    /** USB bellekteki tum sistem yuku gunlugu (SystemLoadLogWriter; ~2 dakikada bir ornek, ayri dosya). */
+    static final String SYS_LOG_NAME = "sistem-gunlugu.txt";
     /** Kare yazilmamis klip bu kadar ya da daha kucukse silinir (boyle dosyada muxer basligi disinda veri olmaz). */
     static final long EMPTY_CLIP_MAX_BYTES = 64L * 1024;
 
@@ -142,6 +146,8 @@ public class CameraRecorder {
     private volatile RecDiagnostics diag;
     /** Donen kayit gunlugu; yalniz USB kayitlarinda (sessionLog) kurulur, dvr-log/dvr-record kullanir. */
     private volatile RecDiagLogWriter diagLog;
+    /** Tum sistem yuku gunlugu; USB kaydinda ve Performans gunlugu acikken kurulur (SystemLoadLogWriter). */
+    private volatile SystemLoadLogWriter sysLog;
     /**
      * END satirinin nedeni: durdu / hata / ilk-cikti-zaman-asimi / sifir-kopya-yok (baslangicta yol
      * kurulamadi) / sifir-kopya-kesildi (kayit ortasinda dustu) / usb-cikarildi.
@@ -427,12 +433,49 @@ public class CameraRecorder {
         // saati yalniz satirlarin tarih damgasinda.
         final long diagT0Ms = SystemClock.uptimeMillis();
         diagStartMs = diagT0Ms;
-        final RecDiagnostics sessionDiag = perfDiag
+        final boolean perf = perfDiag; // tek okuma: iki tani nesnesi ayni karari kullansin
+        final RecDiagnostics sessionDiag = perf
                 ? new RecDiagnostics(diagT0Ms, System::currentTimeMillis, this::emitDiag) : null;
         diag = sessionDiag;
         diagLog = sessionLog ? new RecDiagLogWriter(dir, logExec, diagT0Ms, SystemClock::uptimeMillis,
                 sessionDiag != null ? () -> sessionDiag.rotateHeader(SystemClock.uptimeMillis()) : null,
                 () -> diagJournal("kayit gunlugu IO hatasiyla kapatildi")) : null;
+        // Tum sistem yuku gunlugu: ayni klasor, ayni dvr-log executor'u; PSS ve yerel yigit yalniz
+        // statik Debug cagrilariyla saglanir (kayitcida Context yok); kapatma nedeni gunluge yazilir.
+        sysLog = sessionLog && perf ? new SystemLoadLogWriter(dir, logExec, diagT0Ms,
+                SystemClock::uptimeMillis, System::currentTimeMillis,
+                new SystemLoadLogWriter.AndroidValues() {
+                    @Override
+                    public long pssBytes() {
+                        try {
+                            long kb = android.os.Debug.getPss();
+                            return kb > 0 ? kb * 1024 : -1;
+                        } catch (Throwable t) {
+                            return -1;
+                        }
+                    }
+
+                    @Override
+                    public long nativeHeapBytes() {
+                        try {
+                            long b = android.os.Debug.getNativeHeapAllocatedSize();
+                            return b > 0 ? b : -1;
+                        } catch (Throwable t) {
+                            return -1;
+                        }
+                    }
+
+                    @Override
+                    public String androidVersion() {
+                        try {
+                            return "Android " + android.os.Build.VERSION.RELEASE
+                                    + " (SDK " + android.os.Build.VERSION.SDK_INT + ")";
+                        } catch (Throwable t) {
+                            return "";
+                        }
+                    }
+                },
+                reason -> diagJournal("sistem gunlugu kapatildi: " + reason)) : null;
         engine.setRecDiagnostics(sessionDiag);
         hub.acquire(HUB_TAG, null);
         List<Sink> sinks = new ArrayList<>();
@@ -593,6 +636,11 @@ public class CameraRecorder {
             engine.setRecDiagnostics(null);
             diag = null;
             diagLog = null;
+            // Sistem gunlugunun son ornegi ve SON ozeti kuyruklanir (dvr-log yazana kadar nesne gorevle yasar).
+            if (sysLog != null) {
+                sysLog.close();
+                sysLog = null;
+            }
             hub.clearDemand(HUB_TAG);
             hub.release(HUB_TAG);
             if (worker == Thread.currentThread()) {
@@ -751,6 +799,10 @@ public class CameraRecorder {
                         firstOutNoted = true;
                         dg.firstOutput(SystemClock.uptimeMillis() - diagStartMs);
                         dg.outFormat(formatSummary(sink.outFormat));
+                        SystemLoadLogWriter sl = sysLog;
+                        if (sl != null) {
+                            sl.setStreamFormat(formatSummary(sink.outFormat));
+                        }
                     }
                     if (writeNs >= RecDiagnostics.WRITE1000_NS) {
                         String stall = dg.takeStallLine(SystemClock.uptimeMillis());
@@ -1091,6 +1143,11 @@ public class CameraRecorder {
      * orneklemeyi dvr-log'a birakir. Dosya yoksa (ic bellek kaydi) ya da yazici kapaliysa bir sey yapmaz.
      */
     private void pumpDiag() {
+        // Sistem gunlugu: yalniz O(1) istek (120 sn'de bir kuyruklanir); olcum dvr-log'da yapilir.
+        SystemLoadLogWriter sl = sysLog;
+        if (sl != null) {
+            sl.requestSample(SystemClock.uptimeMillis());
+        }
         RecDiagnostics dg = diag;
         if (dg == null) {
             return;

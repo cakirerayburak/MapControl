@@ -3,6 +3,7 @@
      (On + Arka, Ultra, Ultra+) dizeleri eklendi; hesap/katalog adresleri (adbauth.frostnav.com, frostnav.com)
      resmi derlemeyle ayni olacak sekilde guncellendi.
      2026-12-09: "Performans gunlugu" anahtari dizeleri eklendi (camera360_adv_perf_diag*).
+     2026-12-12: performans gunlugu yardim metnine sistem-gunlugu.txt cumlesi eklendi.
      Temel: MapControl (c) Berk Pekatik, Apache License 2.0; orijinal telif ve lisans bildirimleri korundu. -->
 <resources>
     <string name="common_on">On</string>
@@ -1286,7 +1287,7 @@
     <string name="camera360_adv_fast_read">Camera fast read</string>
     <string name="camera360_adv_fast_read_help">Cached camera buffers. Changing it restarts the cameras.</string>
     <string name="camera360_adv_perf_diag">Performance log</string>
-    <string name="camera360_adv_perf_diag_help_yes">During recording, a short performance summary is written every 10 seconds to kayit-gunlugu.txt next to the clips.</string>
+    <string name="camera360_adv_perf_diag_help_yes">During recording, a short performance summary is written every 10 seconds to kayit-gunlugu.txt next to the clips. It also writes the load of the whole system every 2 minutes to sistem-gunlugu.txt in the same place.</string>
     <string name="camera360_adv_perf_diag_help_no">Only start, error and end events are written.</string>
     <string name="overlay_permission_settings_unavailable">This vehicle has no overlay permission settings screen. Enable the permission through the vehicle setup.</string>
 </resources>
