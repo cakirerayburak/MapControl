@@ -99,6 +99,9 @@ public class MapControlService extends Service {
     /** Yansıtma paneli / yüzen kontroller / power modu ile aynı cluster VDBus ve taşıma mantığı ({@link ClusterDisplayManager}). */
     private ClusterDisplayManager clusterDisplayHelper;
     private int lastPowerMode = -1;
+    /** Hız limit uyarısı doğrulama turu; kontak her açılışta/kapanışta artar, eski tur kendini bırakır. */
+    private final java.util.concurrent.atomic.AtomicInteger spdLimitVerifyGeneration =
+            new java.util.concurrent.atomic.AtomicInteger();
     /** Hoşgeldin: ekran güç alınca bir kez. 1→2 geçişinde tekrar açılmaz. */
     private int lastWelcomePowerMode = -1;
     private int lastAppliedDriveMode = -1; // Son uygulanan sürüş modu (tekrar uygulamayı önlemek için)
@@ -175,6 +178,7 @@ public class MapControlService extends Service {
             com.mapcontrol.launcher.ClimatePanelGuard.INSTANCE.start(this);
         }
         SunroofAutomationEngine.getInstance(this).start();
+        com.mapcontrol.vehicle.DriveAutomationEngine.getInstance(this).start();
         SunroofGestureOverlayManager.getInstance(this).startIfEnabled();
         // Kamera 360 > sinyalde göstergede yan kamera (anahtar kapalıysa yalnızca ayarı dinler).
         com.mapcontrol.dvr.TurnCamera.INSTANCE.start(this);
@@ -370,6 +374,7 @@ public class MapControlService extends Service {
         AudioEqualizerController.release();
         ClimateAutomationEngine.getInstance(this).stop();
         SunroofAutomationEngine.getInstance(this).stop();
+        com.mapcontrol.vehicle.DriveAutomationEngine.getInstance(this).stop();
         SunroofGestureOverlayManager.getInstance(this).stop();
         com.mapcontrol.dvr.TurnCamera.INSTANCE.stop();
         DmsFaceRecognitionManager.stop(this);
@@ -466,13 +471,16 @@ public class MapControlService extends Service {
                             // Motor çalışınca - ayara göre kontrol et
                             if (powerModeSetting == 2) {
                                 log("✅ Araç power aldı! PowerMode: " + currentPowerMode);
-                                openClusterDisplay();
-                                openedByPowerSetting = true;
+                                openedByPowerSetting = openClusterOnPowerIfTargetSelected();
                             } else {
                                 log("⚠️ Araç power aldı ama ayar farklı, açılmıyor. PowerMode: " + currentPowerMode);
                             }
                             
                             // Hoşgeldin ekranı ve ses, ekran güç alır almaz ayrı izleyicide açılır.
+
+                            // Hız limit uyarısı: araç her kontakta varsayılana dönebiliyor; ilk yazmadan sonra
+                            // okuyup doğrula. CarInfoProxy o an bağlı olmasa da sonraki adımlar dener.
+                            scheduleSpdLimitVerification();
                             
                             // Sürüş modu otomatik ayarlama (Spor, Eco, Normal hariç)
                             // Powermode 2 olduğunda her zaman kayıtlı modu uygula
@@ -511,8 +519,7 @@ public class MapControlService extends Service {
                             // Araç hazır durumdayken - ayara göre kontrol et
                             if (powerModeSetting == 1) {
                                 log("✅ Araç hazır durumda! PowerMode: " + currentPowerMode);
-                                openClusterDisplay();
-                                openedByPowerSetting = true;
+                                openedByPowerSetting = openClusterOnPowerIfTargetSelected();
                             } else {
                                 log("⚠️ Araç hazır durumda ama ayar farklı, açılmıyor. PowerMode: " + currentPowerMode);
                             }
@@ -533,6 +540,7 @@ public class MapControlService extends Service {
 
                             // Sürüş modu sıfırla (bir sonraki açılışta tekrar uygulanabilir)
                             lastAppliedDriveMode = -1;
+                            spdLimitVerifyGeneration.incrementAndGet();
                         } else {
                             log("ℹ️ Araç power durumu: " + currentPowerMode);
                         }
@@ -693,6 +701,10 @@ public class MapControlService extends Service {
     private void applyDriveModeIfNeeded() {
         try {
             
+            if (com.mapcontrol.vehicle.DriveAutomationStore.isEnabled(this)) {
+                log("ℹ️ Sürüş Otomasyonu açık, hafıza modu atlandı");
+                return;
+            }
             SharedPreferences prefs = getSharedPreferences("MapControlPrefs", MODE_PRIVATE);
             int driveModeSetting = prefs.getInt("driveModeSetting", -1); // -1 = "Hiçbiri" seçili
             
@@ -740,16 +752,12 @@ public class MapControlService extends Service {
      */
     private void applyDriveModeInternal(int mode) {
         try {
-            CarInfoProxy carInfo = CarInfoProxy.getInstance();
-            
             int valueToSend = mode;
-            if (mode == 7) {
-                valueToSend = 7; // SAND
+            // MODULE_NEW_ENERGY / NewEnergyID.ID_DRIVE_MODE = 4
+            if (!com.mapcontrol.vehicle.DriveModeIo.write(valueToSend)) {
+                log("⚠️ Sürüş modu yazılamadı (CarInfoProxy bağlı değil)");
+                return;
             }
-            
-            // MODULE_NEW_ENERGY = 327682
-            // ID 4 = Drive Mode (NewEnergyID.ID_DRIVE_MODE = 4)
-            carInfo.sendItemValue(VDEventCarInfo.MODULE_NEW_ENERGY, 4, valueToSend);
             
             lastAppliedDriveMode = mode; // Orijinal modu sakla (6 veya 7)
             
@@ -1114,6 +1122,54 @@ public class MapControlService extends Service {
     }
 
     /**
+     * Kontak açılınca hız limit uyarısını birkaç kez okuyup doğrular; araç değeri varsayılana
+     * döndürmüşse ya da ilk yazma kaybolmuşsa yeniden gönderir. Zamanlar: {@link
+     * com.mapcontrol.vehicle.SpeedLimitWarning#VERIFY_DELAYS_MS}. Yalnızca scheduler iş parçacığında çalışır.
+     */
+    private void scheduleSpdLimitVerification() {
+        final int generation = spdLimitVerifyGeneration.incrementAndGet();
+        if (scheduler == null || scheduler.isShutdown()) {
+            return;
+        }
+        for (long delay : com.mapcontrol.vehicle.SpeedLimitWarning.VERIFY_DELAYS_MS) {
+            try {
+                scheduler.schedule(() -> verifySpdLimit(generation, delay), delay, TimeUnit.MILLISECONDS);
+            } catch (java.util.concurrent.RejectedExecutionException e) {
+                return;
+            }
+        }
+    }
+
+    private void verifySpdLimit(int generation, long delayMs) {
+        try {
+            if (generation != spdLimitVerifyGeneration.get()) {
+                return;
+            }
+            int setting = getSharedPreferences("MapControlPrefs", MODE_PRIVATE).getInt("spdLimitSetting", -1);
+            if (setting != com.mapcontrol.vehicle.SpeedLimitWarning.SETTING_ACTIVE || lastPowerMode != 2) {
+                return;
+            }
+            if (!CarInfoProxy.getInstance().isServiceConnnected()) {
+                log("🔌 Hız limit uyarısı doğrulanamadı (+" + delayMs + " ms): CarInfoProxy bağlı değil");
+                return;
+            }
+            int[] current = com.mapcontrol.vehicle.CarInfoRead.read(
+                    VDEventCarInfo.MODULE_CAR_SETTING, CarSettingID.ID_CAR_SPD_LIMIT_WARN_SET);
+            boolean firstStep = delayMs == com.mapcontrol.vehicle.SpeedLimitWarning.VERIFY_DELAYS_MS[0];
+            if (!com.mapcontrol.vehicle.SpeedLimitWarning.needsRewrite(setting, lastPowerMode, current, firstStep)) {
+                log("✅ Hız limit uyarısı kapalı doğrulandı (+" + delayMs + " ms): " + java.util.Arrays.toString(current));
+                return;
+            }
+            log("🔁 Hız limit uyarısı araçta kapalı değil (+" + delayMs + " ms, okunan="
+                    + java.util.Arrays.toString(current) + "), yeniden gönderiliyor");
+            applySpdLimitInternal(setting);
+        } catch (Throwable t) {
+            // Scheduler tek iş parçacıklı; hata güç modu döngüsünü etkilememeli.
+            log("❌ Hız limit uyarısı doğrulama hatası: " + t);
+        }
+    }
+
+    /**
      * Hız limit uyarı modunu ayarla (internal)
      */
     private void applySpdLimitInternal(int value) {
@@ -1122,11 +1178,11 @@ public class MapControlService extends Service {
 
             // MODULE_CAR_SETTING = 327681
             // ID_CAR_SPD_LIMIT_WARN_SET = 201 (log: Kapalı -> values [2,2])
-            if (value != 2) {
+            if (value != com.mapcontrol.vehicle.SpeedLimitWarning.SETTING_ACTIVE) {
                 log("ℹ️ Hız limit uyarı modu Hiçbiri/diğer, gönderilmiyor");
                 return;
             }
-            int[] vals = new int[]{2, 2};
+            int[] vals = com.mapcontrol.vehicle.SpeedLimitWarning.OFF.clone();
             carInfo.sendItemValues(VDEventCarInfo.MODULE_CAR_SETTING, CarSettingID.ID_CAR_SPD_LIMIT_WARN_SET, vals);
 
             log("✅ Hız limit uyarı modu gönderildi!");
@@ -1243,6 +1299,19 @@ public class MapControlService extends Service {
         } catch (Exception ignored) {
         }
         return -1;
+    }
+
+    /**
+     * Güç ayarıyla otomatik açılış. Hedef uygulama seçilmemişse (ilk kurulum) açmaz:
+     * aksi halde cluster navigasyon alanı açılır ama içine uygulama gelmez, kadran boş/karanlık kalır.
+     */
+    private boolean openClusterOnPowerIfTargetSelected() {
+        if (getTargetPackage() == null) {
+            log("⚠️ Hedef uygulama seçilmemiş, cluster otomatik açılmıyor");
+            return false;
+        }
+        openClusterDisplay();
+        return true;
     }
 
     private void openClusterDisplay() {

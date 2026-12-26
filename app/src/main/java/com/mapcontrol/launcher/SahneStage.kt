@@ -298,6 +298,7 @@ class SahneStage(private val activity: Activity, private val portraitLayout: Boo
     fun openCarDetail() = openDetail()
 
     private val glassMenu = GlassMenu(activity)
+    private val snow = SnowView(activity)
 
     init {
         clipChildren = false
@@ -319,6 +320,8 @@ class SahneStage(private val activity: Activity, private val portraitLayout: Boo
         addView(strip)
         addView(skeleton)
         addView(waitNote)
+        // En üstte: kar araç sahnesini (2D/3D) örter; dokunuşu almaz.
+        addView(snow)
         vehicle.onSummary = { bindVehicle(it) }
         lock.onStripChanged = { bindLock(lock.stripState()) }
         bindVehicle(vehicle.summary)
@@ -348,6 +351,7 @@ class SahneStage(private val activity: Activity, private val portraitLayout: Boo
         mediaPlaying = SahneCover.playing
         onArtwork(SahneCover.current)
         visibleNow = true
+        snow.setHostVisible(true)
         car.setActive(true)
         bindStrip()
     }
@@ -359,6 +363,7 @@ class SahneStage(private val activity: Activity, private val portraitLayout: Boo
         if (SahneCover.listener === artListener) SahneCover.listener = null
         if (SahneCover.playingListener === playingListener) SahneCover.playingListener = null
         visibleNow = false
+        snow.setHostVisible(false)
         car.setActive(false)
         ambientAnim?.end()
     }
@@ -372,6 +377,7 @@ class SahneStage(private val activity: Activity, private val portraitLayout: Boo
         if (SahneCover.listener === artListener) SahneCover.listener = null
         if (SahneCover.playingListener === playingListener) SahneCover.playingListener = null
         visibleNow = false
+        snow.setHostVisible(false)
         car.setActive(false)
         car.destroy()
         ambientAnim?.cancel()
@@ -621,6 +627,7 @@ class SahneStage(private val activity: Activity, private val portraitLayout: Boo
         strip.measure(MeasureSpec.makeMeasureSpec(w - 2 * side, MeasureSpec.AT_MOST), exactly(context.dp(StageStrip.HEIGHT_DP)))
         skeleton.measure(exactly(context.dp(Skeleton.W_DP)), exactly(context.dp(Skeleton.H_DP)))
         waitNote.measure(MeasureSpec.makeMeasureSpec((w * 0.8f).toInt(), MeasureSpec.AT_MOST), looseH)
+        snow.measure(exactly(w), exactly(h))
     }
 
     private fun side(w: Int): Int = (SIDE * w / DESIGN_W).toInt()
@@ -848,6 +855,7 @@ class SahneStage(private val activity: Activity, private val portraitLayout: Boo
         val wl = (w - waitNote.measuredWidth) / 2
         val wb = h - context.dp(STRIP_BOTTOM_DP)
         waitNote.layout(wl, wb - waitNote.measuredHeight, wl + waitNote.measuredWidth, wb)
+        snow.layout(0, 0, w, h)
     }
 
     private fun exactly(px: Int) = MeasureSpec.makeMeasureSpec(px, MeasureSpec.EXACTLY)

@@ -48,20 +48,12 @@
     <string name="overlay_permission_toast">Lütfen \'Diğer uygulamaların üzerinde görüntüleme\' iznini açın</string>
 
     <string name="settings_app_about_title">Uygulama Hakkında</string>
-    <string name="settings_version_title">Versiyon</string>
     <string name="settings_version_current">Mevcut Versiyon: %1$s</string>
     <string name="settings_version_current_unknown">Mevcut Versiyon: Bilinmiyor</string>
-    <string name="settings_version_latest_loading">Güncel Versiyon: Yükleniyor…</string>
-    <string name="settings_version_latest">Güncel Versiyon: %1$s</string>
-    <string name="settings_version_latest_failed">Güncel Versiyon: Yüklenemedi</string>
-    <string name="settings_version_latest_error">Güncel Versiyon: Hata</string>
-    <string name="settings_install_title">Kurulum</string>
     <string name="settings_install_body">Bu uygulama https://vnoisy.dev adresinden ücretsiz olarak kurulabilir.</string>
-    <string name="settings_changelog_title">Güncelleme Notları</string>
     <string name="settings_changelog_not_found">Güncelleme notu bulunamadı.</string>
     <string name="settings_changelog_load_failed">Güncelleme notları yüklenemedi. (HTTP %1$d)</string>
     <string name="settings_changelog_load_error">Güncelleme notları yüklenirken hata oluştu: %1$s</string>
-    <string name="settings_changelog_version_prefix">Versiyon </string>
 
     <string name="settings_launcher_mode_title">Tam ekran ana sayfa</string>
     <string name="settings_launcher_mode_desc">Açıldığında Ana ekran tuşu MapControl\'ün widget\'lı ana ekranını açar (araç bilgisi, müzik, klima, koltuklar, uygulamalar; Park ve Sürüş düzeni). Kapatıldığında aracın kendi ana ekranı geri gelir.</string>
@@ -165,8 +157,10 @@
     <string name="apps_action_locked">KİLİTLİ</string>
     <string name="apps_action_install">KUR</string>
     <string name="apps_action_install_local">YERELDEN KUR</string>
-    <string name="apps_action_remove">KALDIR</string>
-    <string name="apps_action_permissions">İZİNLER</string>
+    <string name="apps_menu_open">Aç</string>
+    <string name="apps_menu_remove">Kaldır</string>
+    <string name="apps_menu_permissions">İzinler</string>
+    <string name="apps_status_update">Güncelleme var • v%1$s → v%2$s</string>
     <string name="apps_perm_dialog_title">%1$s · İzinler</string>
     <string name="apps_perm_runtime_header">Araçtan verilebilir</string>
     <string name="apps_perm_accessibility_suffix">(erişilebilirlik)</string>
@@ -207,12 +201,15 @@
     <string name="apps_installed_success">Uygulama kuruldu!</string>
     <string name="apps_json_load_failed">JSON yüklenemedi: %1$d</string>
     <string name="apps_self_uninstall">Uygulama kendisini siliyor…</string>
-    <string name="apps_mode_local">Yerel</string>
-    <string name="apps_mode_server">Sunucu</string>
-    <string name="apps_list_public">Public liste</string>
-    <string name="apps_list_ours">Bizim liste</string>
-    <string name="apps_public_notice">Dikkat: Public liste, MapControl listesinde yer almayan ve aracınızda test edilmemiş uygulamalardan oluşur. Bu uygulamaların uyumluluğu, güvenliği ve kararlılığı garanti edilmez; bazı uygulamalar multimedya sistemini veya garanti kapsamını etkileyebilir. Yalnızca güvendiğiniz kaynaklardan gelen uygulamaları kurunuz. Kurulumdan doğabilecek her türlü sorunun sorumluluğu kullanıcıya aittir.</string>
-    <string name="apps_public_install_title">Public listeden kurulum</string>
+    <string name="apps_tab_store">Mağaza</string>
+    <string name="apps_tab_community">Topluluk</string>
+    <string name="apps_tab_installed">Kurulu</string>
+    <string name="apps_section_updates">Güncellemeler (%1$d)</string>
+    <string name="apps_section_all">Tüm uygulamalar</string>
+    <string name="apps_public_notice_short">Topluluk listesi test edilmemiş uygulamalar içerir; kurulum sorumluluğu size aittir.</string>
+    <string name="apps_public_notice_details">Ayrıntılar</string>
+    <string name="apps_public_notice">Dikkat: Topluluk listesi, MapControl listesinde yer almayan ve aracınızda test edilmemiş uygulamalardan oluşur. Bu uygulamaların uyumluluğu, güvenliği ve kararlılığı garanti edilmez; bazı uygulamalar multimedya sistemini veya garanti kapsamını etkileyebilir. Yalnızca güvendiğiniz kaynaklardan gelen uygulamaları kurunuz. Kurulumdan doğabilecek her türlü sorunun sorumluluğu kullanıcıya aittir.</string>
+    <string name="apps_public_install_title">Topluluk listesinden kurulum</string>
     <string name="apps_public_install_msg">\"%1$s\" MapControl listesinde yer almamaktadır ve bu araçta test edilmemiştir. Uyumluluğu, güvenliği ve kararlılığı garanti edilmez; uygulama multimedya sistemini veya garanti kapsamını etkileyebilir ve kurulumdan doğabilecek sorunların sorumluluğu kullanıcıya aittir. Devam etmek istiyor musunuz?</string>
     <string name="apps_public_install_confirm">Anladım, kur</string>
     <string name="apps_downloads_subtitle">%1$d dosya • %2$s</string>
@@ -283,7 +280,7 @@
     <string name="cluster_test_output">Çıktı hem burada hem ana logda (MainActivity açıkken).</string>
 
     <string name="assist_card_iss">Otomatik motor durdurma</string>
-    <string name="assist_card_spd_limit">Hız Limitleyici</string>
+    <string name="assist_card_spd_limit">Hız Limit Uyarısı</string>
     <string name="assist_card_ldw">Şerit Takip Uyarısı</string>
     <string name="assist_card_ldp">Şeritte tutma yardımı</string>
     <string name="assist_card_fcw">Önden çarpışma uyarısı</string>
@@ -293,7 +290,7 @@
     <string name="assist_cpd_disclaimer">CPD: Araç içi çocuk algılama. Donanım ve yazılıma bağlıdır; her modelde çalışmayabilir (ör. bazı Tiggo 8 donanımları). Araçta etkisini kontrol edin.</string>
     <string name="assist_status_not_set">Ayarlanmadı</string>
     <string name="assist_status_iss">ISS Kapalı</string>
-    <string name="assist_status_spd">Uyarı Kapalı</string>
+    <string name="assist_status_spd">Sesli Uyarı Kapalı</string>
     <string name="assist_status_ldw">LDW Kapalı</string>
     <string name="assist_status_ldp">LDP Kapalı</string>
     <string name="assist_status_fcw">FCW Kapalı</string>
@@ -666,8 +663,6 @@
     <string name="settings_perm_no">hayır</string>
     <string name="settings_perm_on">açık</string>
     <string name="settings_perm_off">kapalı</string>
-    <string name="ui_advanced_show">Teknik ayrıntıları göster</string>
-    <string name="ui_advanced_hide">Teknik ayrıntıları gizle</string>
     <string name="vehicle_info_more">Diğer ölçümler ↓</string>
     <string name="vehicle_info_less">Diğer ölçümleri gizle ↑</string>
     <string name="vehicle_info_connection_hint">Araç bağlantısı bekleniyor. Kontağı açıp Yenile’ye dokunun.</string>
@@ -1320,4 +1315,51 @@
     <string name="camera360_risk_hd_msg">1280×800 en ayrıntılı kayıttır. Ancak:\n\n• İşlemci, kodlayıcı ve ısı yükü artar. Navigasyon veya video açıkken takılma ve kare kaybı olabilir.\n• Dosya başına dakikada yaklaşık 60 MB yazar. Ayrı dosyalar seçiliyse bu, kamera sayısıyla çarpılır.\n• Yavaş USB bellek yetişemezse kayıt durabilir veya klip bozulabilir; bellek daha çabuk dolar ve yıpranır.\n\nGünlük kullanım için 960×600 önerilir.</string>
     <string name="camera360_risk_hd_note">⚠️ 1280×800 işlemciyi ve USB\'yi en çok yoran ayardır. Takılma veya kare kaybı olursa 960×600 seçin.</string>
     <string name="overlay_permission_settings_unavailable">Bu araçta üstte gösterme izni ekranı bulunmuyor. İzni araç kurulumundan etkinleştirin.</string>
+    <string name="side_rail_about">Hakkında</string>
+    <string name="about_version_short">v%1$s (sürüm %2$d)</string>
+    <string name="about_status_checking">Kontrol ediliyor…</string>
+    <string name="about_status_up_to_date">Güncel</string>
+    <string name="about_status_update">Güncelleme var: %1$s</string>
+    <string name="about_status_failed">Güncelleme kontrol edilemedi</string>
+    <string name="about_update_button">Güncelle</string>
+    <string name="about_whats_new">Yenilikler</string>
+    <string name="about_all_notes">Tüm sürüm notları</string>
+    <plurals name="about_contributions">
+        <item quantity="one">%d katkı</item>
+        <item quantity="other">%d katkı</item>
+    </plurals>
+    <string name="about_last_update">Son güncelleme: %1$s</string>
+    <string name="about_last_update_unknown">Son güncelleme: Bilinmiyor</string>
+    <string name="about_contributors_title">Katkıda bulunanlar</string>
+    <string name="about_contributors_offline">Çevrimdışı ya da yüklenemedi. İnternete bağlanıp tekrar deneyin.</string>
+    <string name="about_contributors_empty">Henüz gösterilecek katkıcı yok.</string>
+    <string name="about_contributors_refresh">Yenile</string>
+    <!-- Sürüş Otomasyonu -->
+    <string name="side_rail_drive_automation">Sürüş Otomasyonu</string>
+    <string name="drive_auto_title">Sürüş Otomasyonu</string>
+    <string name="drive_auto_notice_cancel">İptal</string>
+    <string name="drive_auto_memory_overridden">Sürüş Otomasyonu açıkken modu o yönetir</string>
+    <string name="drive_auto_status_paused">Elle değiştirildi, otomasyon duraklatıldı</string>
+    <string name="drive_auto_status_rejected">Araç kabul etmedi</string>
+    <string name="drive_auto_status_off">Kapalı</string>
+    <string name="drive_auto_status_waiting">Kontak bekleniyor</string>
+    <string name="drive_auto_status_pending">Bekleyen: %1$s · %2$d sn</string>
+    <string name="drive_auto_status_last">Son: %1$s %2$s</string>
+    <string name="drive_auto_new_profile">+ Yeni</string>
+    <string name="drive_auto_new_profile_name">Profil %1$d</string>
+    <string name="drive_auto_delete_profile">Profili sil</string>
+    <string name="drive_auto_add_rule">+ Kural ekle</string>
+    <string name="drive_auto_kmh">km/s</string>
+    <string name="drive_auto_countdown">Geçiş öncesi bildirim</string>
+    <string name="drive_auto_countdown_value">%1$d sn</string>
+    <string name="drive_auto_notice_pos">Bildirim kartı konumu</string>
+    <string name="drive_auto_notice_pos_hint">Bir yere dokun, kart 3 sn orada görünsün</string>
+    <string name="drive_auto_return_none">Geri dönme</string>
+    <string name="drive_auto_return_none_short">↓ geri dönmez</string>
+    <string name="drive_auto_mode_keep">Serbest</string>
+    <string name="drive_auto_return_title">%1$s → %2$s dönüşü</string>
+    <string name="drive_auto_return_hint">Hız bunun altında 5 sn kalınca geri döner (geçiş %1$d)</string>
+    <string name="drive_auto_return_value">%1$d km/s altı</string>
+    <string name="drive_auto_return_short">↓ %1$d altı geri</string>
+    <string name="drive_auto_countdown_hint">0 = direkt geçiş, bildirim yok</string>
 </resources>

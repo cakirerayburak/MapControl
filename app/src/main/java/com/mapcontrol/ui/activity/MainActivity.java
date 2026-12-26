@@ -82,8 +82,10 @@ import com.mapcontrol.service.DmsFaceRecognitionManager;
 import com.mapcontrol.ui.builder.Camera360TabBuilder;
 import com.mapcontrol.ui.builder.ClimateAutomationTabBuilder;
 import com.mapcontrol.ui.builder.SunroofAutomationTabBuilder;
+import com.mapcontrol.ui.builder.DriveAutomationTabBuilder;
 import com.mapcontrol.ui.builder.DmsFaceRecognitionTabBuilder;
 import com.mapcontrol.ui.builder.EqualizerTabBuilder;
+import com.mapcontrol.ui.builder.AboutTabBuilder;
 import com.mapcontrol.ui.builder.FileBrowserTabBuilder;
 import com.mapcontrol.ui.builder.FileUploadTabBuilder;
 import com.mapcontrol.ui.builder.LogTabBuilder;
@@ -131,8 +133,10 @@ public class MainActivity extends AppCompatActivity {
     public static final int TAB_CAMERA_360 = 14;
     public static final int TAB_SPLIT_SCREEN = 15;
     public static final int TAB_SUNROOF_AUTOMATION = 16;
+    public static final int TAB_DRIVE_AUTOMATION = SideRailBuilder.TAB_DRIVE_AUTOMATION;
     public static final int TAB_WALLPAPER_THEMES = SideRailBuilder.TAB_WALLPAPER_THEMES;
     public static final int TAB_FILE_BROWSER = SideRailBuilder.TAB_FILE_BROWSER;
+    public static final int TAB_ABOUT = SideRailBuilder.TAB_ABOUT;
     private ScrollView climateAutomationScrollView;
     private ScrollView faceRecognitionScrollView;
     private ScrollView sunroofAutomationScrollView;
@@ -140,8 +144,11 @@ public class MainActivity extends AppCompatActivity {
     private ClimateAutomationTabBuilder climateAutomationTabBuilder;
     private DmsFaceRecognitionTabBuilder dmsFaceRecognitionTabBuilder;
     private SunroofAutomationTabBuilder sunroofAutomationTabBuilder;
+    private DriveAutomationTabBuilder driveAutomationTabBuilder;
+    private ScrollView driveAutomationScrollView;
     private WallpaperThemesTabBuilder wallpaperThemesTabBuilder;
     private FileBrowserTabBuilder fileBrowserTabBuilder;
+    private AboutTabBuilder aboutTabBuilder;
     private boolean faceRecognitionStatusBroadcastRegistered;
     private final BroadcastReceiver faceRecognitionStatusReceiver = new BroadcastReceiver() {
         @Override
@@ -228,7 +235,7 @@ public class MainActivity extends AppCompatActivity {
     private FrameLayout mainRootContainer;
     /** Gece/gündüz uiMode — Activity recreate etmeden soft tema yenilemek için. */
     private int lastNightModeUiBits = -1;
-    private final boolean[] tabNeedsUiModeRebuild = new boolean[TAB_FILE_BROWSER + 1];
+    private final boolean[] tabNeedsUiModeRebuild = new boolean[TAB_ABOUT + 1];
     /** Son uygulanan yön; configChanges orientation activity'yi yeniden kurmaz. */
     private int lastOrientation = -1;
     /** Son yerleşimin genişliği; {@link #mountShell} içerik genişliğini piksel olarak sabitler. */
@@ -902,6 +909,9 @@ public class MainActivity extends AppCompatActivity {
                 msg -> MainActivity.this.log(msg));
         rebuildSunroofAutomationTab();
 
+        driveAutomationTabBuilder = new DriveAutomationTabBuilder(this,
+                msg -> MainActivity.this.log(msg));
+
         wallpaperThemesTabBuilder = new WallpaperThemesTabBuilder(this,
                 wallpaperImagePicker,
                 msg -> MainActivity.this.log(msg));
@@ -1013,6 +1023,28 @@ public class MainActivity extends AppCompatActivity {
                     public void onHeaderPositionChanged(boolean isBottom) {
                     }
                 });
+        aboutTabBuilder = new AboutTabBuilder(this, new AboutTabBuilder.Callback() {
+            @Override
+            public void log(String msg) {
+                MainActivity.this.log(msg);
+            }
+
+            @Override
+            public String getCarToken() {
+                return prefs.getString("carToken", null);
+            }
+
+            @Override
+            public void openAppsTab() {
+                // Yan menüdeki Uygulamalar ile aynı kapı: uyarı kabul edilmediyse önce o sorulur.
+                if (getSharedPreferences("MapControlPrefs", MODE_PRIVATE)
+                        .getBoolean("appManagementDisclaimerAccepted", false)) {
+                    crossfadeContent(() -> switchTab(5));
+                } else {
+                    showAppManagementDisclaimer();
+                }
+            }
+        });
         settingsScrollView = settingsTabBuilder.getScrollView();
         settingsTabContent = settingsTabBuilder.getSettingsTabContent();
 
@@ -1334,6 +1366,9 @@ public class MainActivity extends AppCompatActivity {
         } else if (tabIndex == TAB_SUNROOF_AUTOMATION) {
             rebuildSunroofAutomationTab();
             addTabChild(parent, sunroofAutomationScrollView, matchParent);
+        } else if (tabIndex == TAB_DRIVE_AUTOMATION) {
+            rebuildDriveAutomationTab();
+            addTabChild(parent, driveAutomationScrollView, matchParent);
         } else if (tabIndex == TAB_FACE_RECOGNITION) {
             addTabChild(parent, faceRecognitionScrollView, matchParent);
             if (dmsFaceRecognitionTabBuilder != null) {
@@ -1353,6 +1388,9 @@ public class MainActivity extends AppCompatActivity {
         } else if (tabIndex == TAB_WALLPAPER_THEMES) {
             rebuildWallpaperThemesTab();
             addTabChild(parent, wallpaperThemesScrollView, matchParent);
+        } else if (tabIndex == TAB_ABOUT && aboutTabBuilder != null) {
+            addTabChild(parent, aboutTabBuilder.getScrollView(), matchParent);
+            aboutTabBuilder.onTabVisible();
         } else if (tabIndex == TAB_FILE_BROWSER && fileBrowserTabBuilder != null) {
             addTabChild(parent, fileBrowserTabBuilder.getView(), matchParent);
             fileBrowserTabBuilder.onTabVisible();
@@ -1387,9 +1425,11 @@ public class MainActivity extends AppCompatActivity {
             case TAB_CLIMATE_AUTOMATION: return R.string.side_rail_climate_automation;
             case TAB_FACE_RECOGNITION: return R.string.side_rail_face_recognition;
             case TAB_SUNROOF_AUTOMATION: return R.string.side_rail_sunroof_automation;
+            case TAB_DRIVE_AUTOMATION: return R.string.side_rail_drive_automation;
             case TAB_HOME_SCREEN: return R.string.side_rail_home_screen;
             case TAB_WALLPAPER_THEMES: return R.string.side_rail_wallpaper_themes;
             case TAB_FILE_BROWSER: return R.string.side_rail_file_browser;
+            case TAB_ABOUT: return R.string.side_rail_about;
             default: return R.string.topbar_vehicle_home;
         }
     }
@@ -1511,8 +1551,10 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void openHomeLauncher() {
+        // Launcher'dan gelişteki geçişin tersi: launcher ayarların üstünde solarak belirir (TaskSwitch).
         startActivity(new Intent(this, HomeLauncherActivity.class)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP));
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP),
+                com.mapcontrol.launcher.TaskSwitch.options(this));
     }
 
     /** Page transitions leave the shared header and side rail visible. */
@@ -1982,6 +2024,11 @@ public class MainActivity extends AppCompatActivity {
     /** Belirtilen sekmeyi yeni tema renkleriyle izole ve anında yeniden kurar (lazy theme loading). */
     private void rebuildTabForUiMode(int tabIndex) {
         switch (tabIndex) {
+            case TAB_ABOUT:
+                if (aboutTabBuilder != null) {
+                    aboutTabBuilder.build();
+                }
+                break;
             case TAB_FILE_BROWSER:
                 if (fileBrowserTabBuilder != null) {
                     fileBrowserTabBuilder.build();
@@ -2107,6 +2154,11 @@ public class MainActivity extends AppCompatActivity {
                     rebuildSunroofAutomationTab();
                 }
                 break;
+            case TAB_DRIVE_AUTOMATION:
+                if (driveAutomationTabBuilder != null) {
+                    rebuildDriveAutomationTab();
+                }
+                break;
             case TAB_HOME_SCREEN:
                 if (homeScreenTabBuilder != null) {
                     homeScreenTabBuilder.rebuild();
@@ -2138,6 +2190,22 @@ public class MainActivity extends AppCompatActivity {
             climateAutomationScrollView.removeAllViews();
         }
         climateAutomationScrollView.addView(climateAutomationTabBuilder.build(),
+                new ScrollView.LayoutParams(
+                        ScrollView.LayoutParams.MATCH_PARENT,
+                        ScrollView.LayoutParams.WRAP_CONTENT));
+    }
+
+    private void rebuildDriveAutomationTab() {
+        if (driveAutomationTabBuilder == null) {
+            return;
+        }
+        if (driveAutomationScrollView == null) {
+            driveAutomationScrollView = new ScrollView(this);
+            driveAutomationScrollView.setFillViewport(true);
+        } else {
+            driveAutomationScrollView.removeAllViews();
+        }
+        driveAutomationScrollView.addView(driveAutomationTabBuilder.build(),
                 new ScrollView.LayoutParams(
                         ScrollView.LayoutParams.MATCH_PARENT,
                         ScrollView.LayoutParams.WRAP_CONTENT));
@@ -2410,6 +2478,7 @@ public class MainActivity extends AppCompatActivity {
         if (topBarBuilder != null) topBarBuilder.release();
         if (driveModeTabBuilder != null) driveModeTabBuilder.release();
         if (climateAutomationTabBuilder != null) climateAutomationTabBuilder.release();
+        if (driveAutomationTabBuilder != null) driveAutomationTabBuilder.detach();
         ApkSessionInstaller.clearListener(apkSessionListener);
         if (sBenchHost == this) {
             sBenchHost = null;
