@@ -92,7 +92,9 @@ class LauncherSettings(private val activity: Activity, private val onEditHome: (
     }
 
     private fun LinearLayout.buildPanel(d: Dialog, appearanceOnly: Boolean) {
-        if (CarModel.resolve(activity) == CarModel.TIGGO) {
+        val model = CarModel.resolve(activity)
+        if (model == CarModel.TIGGO || model == CarModel.OMODA5 ||
+            (model == CarModel.JAECOO7 && JaecooModelAssets.isAvailable(activity))) {
             addView(row(R.drawable.ic_mdi_car, R.string.home_screen_model_credits, R.string.home_screen_model_credits_hint) {
                 d.dismiss()
                 VehicleModelCredits.show(activity)
@@ -158,8 +160,7 @@ class LauncherSettings(private val activity: Activity, private val onEditHome: (
         if (HomeScreenPrefs.supportsModel3d(activity)) {
             addView(gap(activity, 12, vertical = true))
             val use3d = HomeScreenPrefs.model3d(activity)
-            val tiggo8 = HomeScreenPrefs.isTiggo8Selected(activity)
-            addView(onOffControl(if (tiggo8) R.string.home_screen_tiggo8_3d else R.string.home_screen_tiggo7_3d, use3d,
+            addView(onOffControl(HomeScreenPrefs.model3dTitle(activity), use3d,
                 R.string.home_screen_tiggo8_3d_on, R.string.home_screen_tiggo8_3d_off) { value ->
                 d.dismiss()
                 if (value != use3d) {
@@ -169,11 +170,7 @@ class LauncherSettings(private val activity: Activity, private val onEditHome: (
             }, fullWidth())
             addView(gap(activity, 4, vertical = true))
             addView(text(activity, LauncherTheme.LABEL_SP - 2f, LauncherTheme.TEXT_SECONDARY, maxLines = 2).apply {
-                setText(if (tiggo8) {
-                    if (use3d) R.string.home_screen_tiggo8_3d_help_on else R.string.home_screen_tiggo8_3d_help_off
-                } else {
-                    if (use3d) R.string.home_screen_tiggo7_3d_help_on else R.string.home_screen_tiggo7_3d_help_off
-                })
+                setText(HomeScreenPrefs.model3dHelp(activity, use3d))
             }, fullWidth())
         }
 

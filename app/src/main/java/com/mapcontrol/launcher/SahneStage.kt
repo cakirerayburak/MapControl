@@ -292,6 +292,8 @@ class SahneStage(private val activity: Activity, private val portraitLayout: Boo
         car.setLights(trip.lights)
     }
 
+    internal fun flashHeadlamps(durationMs: Int) = car.flashHeadlamps(durationMs)
+
     /** Spor ekranından araç detayı. */
     fun openCarDetail() = openDetail()
 
@@ -480,7 +482,10 @@ class SahneStage(private val activity: Activity, private val portraitLayout: Boo
     /** Araç detayı: tek sayfa; düzenleme modunda ya da etkinlik kapanırken açılmaz. */
     private fun openDetail() {
         if (locked || detail != null || activity.isFinishing || activity.isDestroyed) return
-        val sheet = CarDetailSheet(activity)
+        val sheet = CarDetailSheet(activity) {
+            LauncherDemo.toggleBrakePreview()
+            car.setLights(LauncherDemo.lights)
+        }
         detail = sheet
         refreshDetail()
         sheet.show { detail = null }

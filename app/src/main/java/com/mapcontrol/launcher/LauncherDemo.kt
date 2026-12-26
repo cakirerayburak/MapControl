@@ -289,6 +289,17 @@ internal object LauncherDemo {
     fun applyPreview(intent: Intent?, restored: Boolean = false) {
         if (!enabled || intent == null) return
         if (!restored) applySportPreview(intent)
+        val requestedModel = CarModel.parse(intent.getStringExtra(CarModel.EXTRA_MODEL))
+        val previousModel = CarModel.active
+        if (requestedModel != null && requestedModel != previousModel &&
+            (requestedModel == CarModel.OMODA5 || previousModel == CarModel.OMODA5)) {
+            main.removeCallbacks(cycle)
+            main.removeCallbacks(roofSim)
+            openParts = emptySet()
+            alertAdded = emptySet()
+            roof = null
+            lights = CarLights.OFF
+        }
         if (intent.hasExtra(EXTRA)) {
             tireWarningOverride = null
             tiresOverride = null
@@ -325,7 +336,11 @@ internal object LauncherDemo {
         if (intent.hasExtra(EXTRA_ROOF)) {
             main.removeCallbacks(roofSim)
             val v = intent.getStringExtra(EXTRA_ROOF)
-            if (RoofDemo.isSim(v)) {
+            val model = requestedModel ?: previousModel
+            if (model == CarModel.OMODA5) {
+                val tilt = RoofDemo.parse(v)?.tilt == true
+                previewRoof(RoofState(shade = null, tilt = tilt), tilt)
+            } else if (RoofDemo.isSim(v)) {
                 roofSimStep = 0
                 roofSimTracker = RoofTracker()
                 main.post(roofSim)
@@ -377,10 +392,15 @@ internal object LauncherDemo {
      * kapı açılıp kapanınca görülür.
      */
     const val EXTRA_LIGHTS = "launcher_demo_lights"
+    const val EXTRA_HEADLAMP_FLASH_MS = "launcher_demo_headlamp_flash_ms"
 
     @Volatile
     var lights: CarLights = CarLights.OFF
         private set
+
+    fun toggleBrakePreview() {
+        if (enabled) lights = lights.copy(brake = !lights.brake)
+    }
 
     /**
      * Navigasyon paneli önizlemesi: `--ez launcher_demo_nav true` sahte rota gösterir (300 m sonra sağa, Atatürk Cd.,
@@ -394,10 +414,10 @@ internal object LauncherDemo {
         onBodyChanged?.run()
     }
 
-    /** Emulator-only hood inspection; this never sends a vehicle command. */
-    fun toggleHoodPreview() {
+    /** Toggle demo body parts together, keeping the rest of the preview state. */
+    fun toggleOpenPreview(parts: Set<String>) {
         if (!enabled) return
-        openParts = if ("hood" in openParts) openParts - "hood" else openParts + "hood"
+        openParts = if (openParts.containsAll(parts)) openParts - parts else openParts + parts
         onBodyChanged?.run()
     }
 
@@ -451,6 +471,7 @@ internal object LauncherDemo {
     private var roofSimTracker = RoofTracker()
     private val roofSim = object : Runnable {
         override fun run() {
+            if (CarModel.active == CarModel.OMODA5) return
             val steps = RoofDemo.SIM_STEPS
             val s = steps[roofSimStep % steps.size]
             roofSimStep++
